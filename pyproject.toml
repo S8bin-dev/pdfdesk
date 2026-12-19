@@ -19,9 +19,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
-# The `pdfdesk` terminal command is added in Phase 2, once cli.py exists:
-# [project.scripts]
-# pdfdesk = "pdfdesk.cli:main"
+[project.scripts]
+pdfdesk = "pdfdesk.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

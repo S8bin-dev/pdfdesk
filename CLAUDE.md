@@ -38,6 +38,7 @@ def merge(inputs: list[Path], output: Path, *, progress=None) -> Path: ...
 - Every tool gets at least one pytest test before it counts as done.
 - Always use the venv at `.venv/` (`.venv/bin/python`, `.venv/bin/pytest`, `.venv/bin/pip`); never install into system Python.
 - Commit after each working step (tests passing), one small commit per step.
+- Edit files with the file editing tools, not sed or other shell commands.
 
 ## Conventions
 

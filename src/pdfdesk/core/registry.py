@@ -39,6 +39,7 @@ KINDS: dict[str, tuple[str, ...]] = {
 # Modules that define tools, imported by load_tools(). Add each new one here.
 TOOL_MODULES: tuple[str, ...] = (
     "pdfdesk.core.organize",
+    "pdfdesk.core.edit",
 )
 
 # Option names that would clash with the runner or with CLI flags.

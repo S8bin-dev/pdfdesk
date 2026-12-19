@@ -161,10 +161,10 @@ Chain tools into saved recipes (e.g. "Scan → OCR → Compress → Protect"), b
 ## 6. Progress
 - [x] Phase 0: Setup
 - [x] Phase 1: Engine plan (design in `docs/engine-design.md`)
-- [ ] Phase 2: First 6 tools + CLI
+- [x] Phase 2: First 6 tools + CLI
   - [x] Engine: errors, page ranges, options, registry, runner, safe output, CLI (`pdfdesk`), test fixtures
   - [x] Merge (`pdfdesk merge a.pdf b.pdf -o out.pdf` works, tests pass)
-  - [ ] Split · [ ] Rotate · [ ] Remove pages · [ ] Images → PDF · [ ] PDF → images (5 remaining)
+  - [x] Split · [x] Rotate · [x] Remove pages · [x] Images → PDF · [x] PDF → images (all 6 tools done, 282 tests pass)
 - [ ] Phase 3: GUI shell
 - [ ] Phase 4: `/newtool` skill + 7 tools
 - [ ] Phase 5: Conversions + OCR

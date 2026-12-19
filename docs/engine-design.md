@@ -18,7 +18,7 @@ Building it (registry, runner, CLI, conftest) is step 1 of Phase 2, before `merg
 | `pages.py` | `PageSpec`: page-range parsing |
 | `errors.py` | Exception hierarchy |
 | `progress.py` | `ProgressFn` type, `noop_progress` |
-| `files.py` | `atomic_output`, `atomic_output_dir`, `open_pdf` |
+| `files.py` | `safe_output`, `safe_output_dir`, `open_pdf` |
 | `runner.py` | `run_tool`: the one entry point CLI and GUI both call (validation, defaults, output safety) |
 | `external.py` | `require_program`, `run_external`: designed now, **built in Phase 4** with Compress |
 | `organize.py`, … | The tools themselves |
@@ -158,7 +158,7 @@ class ToolCancelled(PdfDeskError): ...
 ```
 **Rule:** a tool raises a `PdfDeskError` for anything the *user* can fix. Any other exception is a bug: the CLI prints "Unexpected error" (traceback with `--debug`), the GUI shows a details box.
 
-**Output safety** (`files.py`): tools write through `with atomic_output(output) as tmp:` (a temp file in the same folder, renamed on success, deleted on error or cancel) and `atomic_output_dir(...)` for folder outputs. So a failed or cancelled run never leaves a half-written file and never touches the input. `open_pdf(path) -> pymupdf.Document` wraps opening and turns failures into `InputError` / `PasswordRequired`.
+**Output safety** (`files.py`): tools write through `with safe_output(output) as tmp:` (a temp file in the same folder, renamed on success, deleted on error or cancel) and `safe_output_dir(...)` for folder outputs. So a failed or cancelled run never leaves a half-written file and never touches the input. `open_pdf(path) -> pymupdf.Document` wraps opening and turns failures into `InputError` / `PasswordRequired`.
 
 ---
 
@@ -170,7 +170,7 @@ ProgressFn = Callable[[int, int, str], None]   # (done, total, message); total =
 def noop_progress(done: int, total: int, message: str = "") -> None: ...
 ```
 - Tools start with `progress = progress or noop_progress` and call it at least once per page or file: `progress(i + 1, n, f"Page {i + 1} of {n}")`.
-- **Cancel = the callback raises `ToolCancelled`.** The GUI worker's callback checks a "cancel requested" flag and raises; the exception unwinds through `atomic_output`, which deletes the temp file. Tools need no extra parameter.
+- **Cancel = the callback raises `ToolCancelled`.** The GUI worker's callback checks a "cancel requested" flag and raises; the exception unwinds through `safe_output`, which deletes the temp file. Tools need no extra parameter.
 - `run_external(cmd, *, timeout, progress, message)` (Phase 4) waits on the subprocess in 0.25 s steps and calls `progress(0, 0, message)` each step, so Cancel also kills Ghostscript/LibreOffice. Always a list of arguments, never `shell=True`.
 
 ---

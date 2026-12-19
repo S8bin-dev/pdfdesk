@@ -1,8 +1,8 @@
 """Safe file handling shared by all tools.
 
-- `atomic_output(output)`: write to a temp file in the same folder, renamed
+- `safe_output(output)`: write to a temp file in the same folder, renamed
   over `output` only on success, deleted on error or cancel.
-- `atomic_output_dir(output)`: the same for tools whose output is a folder.
+- `safe_output_dir(output)`: the same for tools whose output is a folder.
 - `open_pdf(path)`: open with PyMuPDF, turning failures into user-facing errors.
 
 So a failed or cancelled run never leaves a half-written file behind and never
@@ -31,7 +31,7 @@ def _temp_sibling(output: Path, tag: str) -> Path:
 
 
 @contextmanager
-def atomic_output(output: Path) -> Iterator[Path]:
+def safe_output(output: Path) -> Iterator[Path]:
     """Yield a temp path to write to; on success it replaces `output`.
 
     The temp file already exists (empty) so the name is reserved; writers
@@ -54,7 +54,7 @@ def atomic_output(output: Path) -> Iterator[Path]:
 
 
 @contextmanager
-def atomic_output_dir(output: Path) -> Iterator[Path]:
+def safe_output_dir(output: Path) -> Iterator[Path]:
     """Yield a temp folder to fill; on success its files land in `output`.
 
     If `output` doesn't exist the temp folder is renamed to it. If it already

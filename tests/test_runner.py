@@ -11,7 +11,7 @@ from pdfdesk.core.errors import (
     PasswordRequired,
     ToolCancelled,
 )
-from pdfdesk.core.files import atomic_output, atomic_output_dir, open_pdf
+from pdfdesk.core.files import safe_output, safe_output_dir, open_pdf
 from pdfdesk.core.options import Number
 from pdfdesk.core.pages import ALL, PageSpec
 from pdfdesk.core.progress import ProgressFn, noop_progress
@@ -38,7 +38,7 @@ def copy_tool(clean_registry):
         progress = progress or noop_progress
         with open_pdf(src) as doc, pymupdf.open() as new:
             indexes = pages.resolve(doc.page_count)
-            with atomic_output(output) as tmp:
+            with safe_output(output) as tmp:
                 for i, idx in enumerate(indexes):
                     new.insert_pdf(doc, from_page=idx, to_page=idx)
                     progress(i + 1, len(indexes), f"Page {i + 1} of {len(indexes)}")
@@ -63,7 +63,7 @@ def join_tool(clean_registry):
                 for src in srcs:
                     with open_pdf(src) as doc:
                         new.insert_pdf(doc)
-            with atomic_output(output) as tmp:
+            with safe_output(output) as tmp:
                 new.save(tmp)
         return output
 
@@ -79,7 +79,7 @@ def burst_tool(clean_registry):
         """One file per page."""
         progress = progress or noop_progress
         names = []
-        with open_pdf(src) as doc, atomic_output_dir(output) as tmp:
+        with open_pdf(src) as doc, safe_output_dir(output) as tmp:
             for i in range(doc.page_count):
                 name = f"{src.stem}-{i + 1:03d}.pdf"
                 with pymupdf.open() as one:
@@ -290,10 +290,10 @@ def test_cancelled_folder_run_leaves_no_folder(burst_tool, sample_pdf, tmp_path,
 # ---- files.py and fixtures, directly ------------------------------------------
 
 
-def test_atomic_output_keeps_suffix_and_cleans_up(tmp_path):
+def test_safe_output_keeps_suffix_and_cleans_up(tmp_path):
     out = tmp_path / "x.png"
     with pytest.raises(RuntimeError):
-        with atomic_output(out) as tmp:
+        with safe_output(out) as tmp:
             assert tmp.parent == tmp_path and tmp.suffix == ".png" and tmp.exists()
             raise RuntimeError("boom")
     assert list(tmp_path.iterdir()) == []

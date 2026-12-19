@@ -4,7 +4,7 @@ A tool receives `progress(done, total, message)` and calls it at least once per
 page or file. `total == 0` means "busy" (no percentage known).
 
 Cancelling = the callback raises `ToolCancelled`. The exception unwinds through
-`atomic_output`, which deletes the half-written file, so tools need no extra
+`safe_output`, which deletes the half-written file, so tools need no extra
 cancel parameter.
 """
 

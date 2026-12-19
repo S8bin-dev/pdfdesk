@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from pdfdesk import cli
-from pdfdesk.core.errors import InputError, PasswordRequired, ToolCancelled
-from pdfdesk.core.organize import merge
+from pdfdesk.core.errors import InputError, OptionError, PasswordRequired, ToolCancelled
+from pdfdesk.core.organize import merge, split
 from pdfdesk.core.registry import get_tool
 from pdfdesk.core.runner import run_tool
 from tests.helpers import page_texts
@@ -114,3 +114,76 @@ def test_merge_from_the_cli(abc, tmp_path, capsys):
     assert cli.main(["merge", str(a), str(b), str(c), "-o", str(out)]) == 0
     assert page_texts(out) == ["A1", "A2", "B1", "C1", "C2", "C3"]
     assert f"Saved {out}" in capsys.readouterr().out
+
+
+# ---- split ------------------------------------------------------------------
+
+
+@pytest.fixture
+def seven(make_pdf):
+    """doc.pdf with 7 pages "P1".."P7"."""
+    return make_pdf("doc.pdf", pages=7, text="P{n}")
+
+
+def test_split_is_registered():
+    spec = get_tool("split")
+    assert (spec.name, spec.category) == ("Split PDF", "Organize")
+    assert spec.output_is_dir
+    assert [(o.name, o.default) for o in spec.options] == [("every", 1), ("ranges", "")]
+
+
+def test_split_default_one_page_per_file(seven, tmp_path):
+    outs = split(seven, tmp_path / "parts")
+    assert [p.name for p in outs] == [f"doc-{i:03d}.pdf" for i in range(1, 8)]
+    assert [page_texts(p) for p in outs] == [[f"P{i}"] for i in range(1, 8)]
+
+
+def test_split_every_three_keeps_the_remainder(seven, tmp_path):
+    outs = split(seven, tmp_path / "parts", every=3)
+    assert [page_texts(p) for p in outs] == [["P1", "P2", "P3"], ["P4", "P5", "P6"], ["P7"]]
+
+
+def test_split_by_ranges(seven, tmp_path):
+    outs = split(seven, tmp_path / "parts", ranges="1-3, 4-6, 7-")
+    assert [page_texts(p) for p in outs] == [["P1", "P2", "P3"], ["P4", "P5", "P6"], ["P7"]]
+
+
+def test_split_ranges_override_every(seven, tmp_path):
+    outs = split(seven, tmp_path / "parts", every=2, ranges="5, 1-2")
+    assert [page_texts(p) for p in outs] == [["P5"], ["P1", "P2"]]
+
+
+def test_split_ranges_past_the_end_writes_nothing(seven, tmp_path):
+    with pytest.raises(OptionError, match="Page 9 doesn't exist") as err:
+        split(seven, tmp_path / "parts", ranges="1-3, 9")
+    assert err.value.option == "ranges"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["doc.pdf"]
+
+
+def test_split_bad_range_syntax(seven, tmp_path):
+    with pytest.raises(OptionError, match="goes backwards"):
+        split(seven, tmp_path / "parts", ranges="5-2")
+
+
+def test_split_reports_progress(seven, tmp_path, progress_log):
+    split(seven, tmp_path / "parts", every=3, progress=progress_log)
+    progress_log.assert_sane()
+    assert [(d, t) for d, t, _ in progress_log.calls] == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_split_cancelled_leaves_no_output(seven, tmp_path, cancel_after):
+    with pytest.raises(ToolCancelled):
+        split(seven, tmp_path / "parts", progress=cancel_after(2))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["doc.pdf"]
+
+
+def test_split_through_runner_uses_default_folder(seven):
+    result = run_tool(get_tool("split"), [seven], options={"every": "4"})
+    folder = seven.with_name("doc-split")
+    assert result.outputs == [folder / "doc-001.pdf", folder / "doc-002.pdf"]
+
+
+def test_split_from_the_cli(seven, tmp_path):
+    out = tmp_path / "parts"
+    assert cli.main(["split", str(seven), "-o", str(out), "--ranges", "1-2,3-"]) == 0
+    assert [page_texts(p) for p in sorted(out.iterdir())] == [["P1", "P2"], ["P3", "P4", "P5", "P6", "P7"]]

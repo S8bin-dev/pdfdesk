@@ -11,6 +11,11 @@ import pytest
 from pdfdesk.core import registry
 from tests.helpers import CancelAfter, ProgressRecorder
 
+# Register the real tools now, before any test swaps in an empty registry with
+# `clean_registry`: a module is imported only once, so if its first import
+# happened inside such a test its tools would never reach the real registry.
+registry.load_tools()
+
 
 @pytest.fixture
 def make_pdf(tmp_path: Path) -> Callable[..., Path]:

@@ -75,7 +75,7 @@ def load_tools() -> None: ...                        # imports TOOL_MODULES (exp
 
 ```python
 # organize.py (shape only)
-@tool(name="Merge PDF", category="Organize", inputs="pdf+", output="pdf")
+@tool(name="Merge PDF", category="Organize", inputs="pdf{2,}", output="pdf")   # one file: nothing to merge
 def merge(srcs: list[Path], output: Path, *, progress: ProgressFn | None = None) -> Path:
     """Combine several PDFs into one, in the order given."""
 

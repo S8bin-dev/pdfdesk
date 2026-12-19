@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdfdesk"
+version = "0.1.0"
+description = "Offline PDF toolkit for the desktop"
+readme = "PLAN.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+dependencies = [
+    "PySide6>=6.8",
+    "PyMuPDF>=1.24",
+    "pypdf>=5.0",
+    "pikepdf>=9.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+# The `pdfdesk` terminal command is added in Phase 2, once cli.py exists:
+# [project.scripts]
+# pdfdesk = "pdfdesk.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -8,7 +8,8 @@ import pytest
 
 from pdfdesk import cli
 from pdfdesk.core.errors import InputError, OptionError, PasswordRequired, ToolCancelled
-from pdfdesk.core.organize import merge, split
+from pdfdesk.core.organize import merge, remove_pages, split
+from pdfdesk.core.pages import PageSpec
 from pdfdesk.core.registry import get_tool
 from pdfdesk.core.runner import run_tool
 from tests.helpers import page_texts
@@ -187,3 +188,53 @@ def test_split_from_the_cli(seven, tmp_path):
     out = tmp_path / "parts"
     assert cli.main(["split", str(seven), "-o", str(out), "--ranges", "1-2,3-"]) == 0
     assert [page_texts(p) for p in sorted(out.iterdir())] == [["P1", "P2"], ["P3", "P4", "P5", "P6", "P7"]]
+
+
+# ---- remove pages -----------------------------------------------------------
+
+
+def test_remove_pages_is_registered():
+    spec = get_tool("remove-pages")
+    assert (spec.name, spec.category) == ("Remove Pages", "Organize")
+    assert [(o.name, o.required) for o in spec.options] == [("pages", True)]
+
+
+def test_remove_some_pages(seven, tmp_path):
+    out = remove_pages(seven, tmp_path / "out.pdf", pages=PageSpec.parse("6, 2-3"))
+    assert page_texts(out) == ["P1", "P4", "P5", "P7"]
+    assert len(page_texts(seven)) == 7                     # input untouched
+
+
+def test_remove_odd_and_last(seven, tmp_path):
+    out = remove_pages(seven, tmp_path / "out.pdf", pages=PageSpec.parse("odd"))
+    assert page_texts(out) == ["P2", "P4", "P6"]
+
+
+@pytest.mark.parametrize("pages", ["all", "1-7", "odd, even", "1-3, 4-"])
+def test_remove_every_page_is_refused(seven, tmp_path, pages):
+    with pytest.raises(OptionError, match="would remove all 7 pages") as err:
+        remove_pages(seven, tmp_path / "out.pdf", pages=PageSpec.parse(pages))
+    assert err.value.option == "pages"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["doc.pdf"]
+
+
+def test_remove_page_past_the_end(seven, tmp_path):
+    with pytest.raises(OptionError, match="Page 8 doesn't exist"):
+        remove_pages(seven, tmp_path / "out.pdf", pages=PageSpec.parse("8"))
+
+
+def test_remove_pages_requires_pages(seven, tmp_path):
+    with pytest.raises(OptionError, match="required"):
+        run_tool(get_tool("remove-pages"), [seven], tmp_path / "out.pdf")
+
+
+def test_remove_pages_reports_progress(seven, tmp_path, progress_log):
+    remove_pages(seven, tmp_path / "out.pdf", pages=PageSpec.parse("1"), progress=progress_log)
+    progress_log.assert_sane()
+
+
+def test_remove_pages_from_the_cli(seven, capsys):
+    assert cli.main(["remove-pages", str(seven), "--pages", "1-5"]) == 0
+    assert page_texts(seven.with_name("doc-remove-pages.pdf")) == ["P6", "P7"]
+    assert cli.main(["remove-pages", str(seven), "--pages", "all"]) == 1
+    assert "would remove all 7 pages" in capsys.readouterr().err

@@ -9,7 +9,7 @@ import pymupdf
 
 from pdfdesk.core.errors import OptionError
 from pdfdesk.core.files import open_pdf, safe_output, safe_output_dir
-from pdfdesk.core.options import Number, Text
+from pdfdesk.core.options import Number, Option, Text
 from pdfdesk.core.pages import PageSpec
 from pdfdesk.core.progress import ProgressFn, noop_progress
 from pdfdesk.core.registry import tool
@@ -72,3 +72,25 @@ def split(src: Path, output: Path, *,
                 outputs.append(Path(output) / name)
                 progress(i + 1, n, f"Saved part {i + 1} of {n}")
     return outputs
+
+
+@tool(name="Remove Pages", category="Organize", inputs="pdf", output="pdf")
+def remove_pages(src: Path, output: Path, *,
+                 pages: Annotated[PageSpec, Option(help="Pages to remove, e.g. 2, 5-7")],
+                 progress: ProgressFn | None = None) -> Path:
+    """Delete the chosen pages and keep the rest."""
+    progress = progress or noop_progress
+    with open_pdf(src) as doc, safe_output(output) as tmp:
+        try:
+            doomed = pages.resolve(doc.page_count)
+        except OptionError as exc:
+            raise OptionError(exc.message, option="pages", hint=exc.hint) from None
+        if len(doomed) == doc.page_count:
+            raise OptionError(f"That would remove all {doc.page_count} pages; "
+                              "a PDF needs at least one page.", option="pages",
+                              hint="Leave out at least one page.")
+        progress(0, 1, f"Removing {len(doomed)} of {doc.page_count} pages")
+        doc.delete_pages(sorted(doomed))
+        doc.save(tmp, garbage=3, deflate=True)
+        progress(1, 1, f"Removed {len(doomed)} pages")
+    return output

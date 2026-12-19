@@ -159,8 +159,8 @@ Chain tools into saved recipes (e.g. "Scan → OCR → Compress → Protect"), b
 7. **Update this file**: tick off phases below.
 
 ## 6. Progress
-- [ ] Phase 0: Setup
-- [ ] Phase 1: Engine plan
+- [x] Phase 0: Setup
+- [x] Phase 1: Engine plan (design in `docs/engine-design.md`)
 - [ ] Phase 2: First 6 tools + CLI
 - [ ] Phase 3: GUI shell
 - [ ] Phase 4: `/newtool` skill + 7 tools

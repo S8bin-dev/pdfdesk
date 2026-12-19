@@ -34,7 +34,7 @@ Outside core: `src/pdfdesk/cli.py`, `src/pdfdesk/__main__.py` (`python -m pdfdes
 CATEGORIES = ("Organize", "Optimize", "Convert to PDF", "Convert from PDF", "Edit", "Security")
 
 @dataclass(frozen=True)
-class FileSpec:                 # parsed from "pdf", "pdf+", "pdf{2}", "image+"
+class FileSpec:                 # parsed from "pdf", "pdf+", "pdf{2}", "pdf{2,}", "image{1,3}"
     kind: str                   # key into KINDS
     min: int
     max: int | None             # None = unlimited
@@ -66,6 +66,18 @@ def all_tools() -> list[ToolSpec]: ...               # ordered by CATEGORIES, th
 def tools_by_category() -> dict[str, list[ToolSpec]]: ...
 def load_tools() -> None: ...                        # imports TOOL_MODULES (explicit list); idempotent
 ```
+
+**File-count syntax** (`FileSpec.parse`): a kind from `KINDS`, then an optional count.
+
+| Spec | Means | Example |
+|---|---|---|
+| `pdf` | exactly 1 | split, rotate |
+| `pdf+` | 1 or more | |
+| `pdf{2}` | exactly 2 | compare |
+| `pdf{2,}` | 2 or more | merge (one file: nothing to merge) |
+| `image{1,3}` | 1 to 3 | |
+
+The runner refuses a wrong count before the tool runs ("Merge PDF needs at least 2 PDF files, got 1."). For `output`, any spec that allows more than one file means the output is a folder.
 
 **Rules the decorator enforces at import time** (a mistake fails immediately, not when a user clicks Run):
 - signature is `(src, output, *, <options…>, progress=None)`. `src` is passed positionally: a `Path` if `inputs` allows exactly one file, a `list[Path]` otherwise.

@@ -73,7 +73,7 @@ def test_merge(qtbot, page, make_pdf, tmp_path, dialogs):
     click_run(qtbot, page)
     assert dialogs.errors == []
     assert page_texts(tmp_path / "b-merge.pdf") == ["B", "A"]
-    assert page.status.text().startswith("Saved b-merge.pdf (")
+    assert page.result_bar.label.text().startswith("Saved b-merge.pdf (")
 
 
 def test_split(qtbot, page, sample_pdf, tmp_path):
@@ -82,7 +82,7 @@ def test_split(qtbot, page, sample_pdf, tmp_path):
     folder = tmp_path / "sample-split"
     parts = sorted(folder.iterdir())
     assert [page_texts(p) for p in parts] == [["Page 1", "Page 2"], ["Page 3"]]
-    assert page.status.text().startswith("Saved 2 files in sample-split/ (")
+    assert page.result_bar.label.text().startswith("Saved 2 files in sample-split/ (")
 
 
 def test_remove_pages(qtbot, page, sample_pdf, tmp_path):
@@ -159,7 +159,7 @@ def test_cancel(qtbot, page, slow_tool, sample_pdf, tmp_path, dialogs):
     slow_tool.release.set()
     result = click_run(qtbot, page)
     assert result.outputs == [tmp_path / "sample-slow.pdf"]
-    assert page.status.text().startswith("Saved sample-slow.pdf")
+    assert page.result_bar.label.text().startswith("Saved sample-slow.pdf")
 
 
 def test_files_dropped_while_running_are_ignored(qtbot, page, slow_tool, sample_pdf, make_pdf):
@@ -227,7 +227,8 @@ def test_next_suggestion_avoids_the_file_just_written(qtbot, page, sample_pdf, t
     prepare(page, "rotate", [sample_pdf])
     click_run(qtbot, page)
     assert page.output.path() == tmp_path / "sample-rotate (2).pdf"
-    assert page.status.text().startswith("Saved sample-rotate.pdf")   # result stays visible
+    assert page.result_bar.isVisible()                  # the new suggestion doesn't hide it
+    assert page.result_bar.label.text().startswith("Saved sample-rotate.pdf")
 
 
 def test_existing_output_asks_first(qtbot, page, sample_pdf, tmp_path, dialogs):
@@ -262,7 +263,7 @@ def test_user_error_is_shown_and_marks_the_option(qtbot, page, sample_pdf, tmp_p
     assert page.form.error_labels["pages"].text() == message
     assert not (tmp_path / "sample-remove-pages.pdf").exists()
     assert QApplication.overrideCursor() is None              # busy cursor restored
-    assert not page.status.text().startswith("Saved")
+    assert not page.result_bar.isVisible()
 
 
 def test_bug_in_a_tool_is_shown_not_crashed(qtbot, page, sample_pdf, make_tool, dialogs):

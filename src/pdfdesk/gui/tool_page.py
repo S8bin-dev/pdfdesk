@@ -26,6 +26,7 @@ from pdfdesk.gui import messages
 from pdfdesk.gui.option_widgets import OptionForm
 from pdfdesk.gui.widgets.file_list import FileList, local_paths
 from pdfdesk.gui.widgets.output_picker import OutputPicker
+from pdfdesk.gui.widgets.result_bar import ResultBar
 from pdfdesk.gui.widgets.tool_card import CATEGORY_COLORS, DEFAULT_COLOR
 from pdfdesk.gui.worker import ToolWorker, start_worker
 
@@ -82,7 +83,8 @@ class ToolPage(QWidget):
         self.files: FileList | None = None
         self.form: OptionForm | None = None
         self.output: OutputPicker | None = None
-        self._last_result = ""          # "Saved …" / "Cancelled." after a run
+        self._last_result = ""          # "Cancelled." after a cancelled run
+        self.result_bar = ResultBar()   # "Saved …" + Open / Show in folder after a run
         # The run in progress: references kept until its thread has stopped.
         self._worker: ToolWorker | None = None
         self._thread = None
@@ -152,6 +154,7 @@ class ToolPage(QWidget):
         page.addSpacing(14)
         page.addWidget(self.scroll, 1)
         page.addSpacing(8)
+        page.addWidget(self.result_bar)
         page.addLayout(bottom)
 
         for keys in (QKeySequence(Qt.Key.Key_Escape), QKeySequence(QKeySequence.StandardKey.Back)):
@@ -171,6 +174,7 @@ class ToolPage(QWidget):
         self.description.setText(spec.description)
         self.inputs.setText(f"Takes {spec.inputs.describe_count()}.")
         self._last_result = ""
+        self.result_bar.hide()
         self._build_body(spec)
         self._update_run()
 
@@ -178,7 +182,7 @@ class ToolPage(QWidget):
         self.files = FileList(spec.inputs)
         self.files.files_changed.connect(self._files_changed)
         self.output = OutputPicker(spec)
-        self.output.changed.connect(self._update_run)
+        self.output.changed.connect(self._edited)
 
         body = QWidget()
         column = QVBoxLayout(body)
@@ -187,7 +191,7 @@ class ToolPage(QWidget):
         column.addWidget(_section("Files", self.files))
         if spec.options:
             self.form = OptionForm(spec.options)
-            self.form.changed.connect(self._update_run)
+            self.form.changed.connect(self._edited)
             column.addWidget(_section("Options", self.form))
         else:
             self.form = None
@@ -217,12 +221,17 @@ class ToolPage(QWidget):
     def _files_changed(self) -> None:
         paths = self.files.paths()
         self.output.suggest(default_output(self.spec, paths) if paths else None)
+        self._edited()
+
+    def _edited(self) -> None:
+        """Files, options or output changed: the last result no longer applies."""
+        self.result_bar.hide()
         self._last_result = ""
         self._update_run()
 
     def _update_run(self) -> None:
         """Enable Run when nothing is missing. The status line shows the first
-        problem, else the last run's result, else "Ready."."""
+        problem, else a note about the last run ("Cancelled."), else "Ready."."""
         problems = self.problems()
         self.run_button.setEnabled(not problems)
         self.run_button.setToolTip("\n".join(problems) if problems else f"Run {self.spec.name}")
@@ -252,6 +261,7 @@ class ToolPage(QWidget):
         worker.failed.connect(self._on_outcome)
         self._worker, self._outcome = worker, None
         self._run_inputs, self._run_output = inputs, output
+        self.result_bar.hide()
         self._set_running(True)
         self.status.setText(f"Running {spec.name}\u2026")
         self._thread = start_worker(worker, on_stopped=self._on_stopped)
@@ -320,13 +330,12 @@ class ToolPage(QWidget):
 
         result = outcome if isinstance(outcome, ToolResult) else None
         if result is not None:
-            self._last_result = self._describe(result, self._run_output)
-            # The old suggestion exists now: suggest the next free name (unless user-chosen).
+            # The old suggestion exists now: suggest the next free name (unless
+            # user-chosen). First, because a changed output hides the result bar.
             self.output.suggest(default_output(self.spec, self._run_inputs))
-        elif isinstance(outcome, ToolCancelled):
-            self._last_result = "Cancelled."
-        else:
-            self._last_result = ""
+            self.result_bar.show_result(self._describe(result, self._run_output),
+                                        self._run_output)
+        self._last_result = "Cancelled." if isinstance(outcome, ToolCancelled) else ""
         self._update_run()
 
         if isinstance(outcome, Exception) and not isinstance(outcome, ToolCancelled):

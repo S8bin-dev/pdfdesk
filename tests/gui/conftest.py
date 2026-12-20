@@ -14,6 +14,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -34,6 +35,37 @@ def _fake_tool(tool_id: str, name: str, category: str, description: str = "Does 
 def make_tool() -> Callable[..., ToolSpec]:
     """make_tool("merge", "Merge PDF", "Organize", "Combine PDFs.", inputs="pdf{2,}", output="pdf")"""
     return _fake_tool
+
+
+class Desktop:
+    """Records what would have been opened on the real desktop."""
+
+    def __init__(self) -> None:
+        self.opened = []               # paths given to QDesktopServices.openUrl
+        self.shown = []                # file URIs given to the file manager's ShowItems
+        self.show_items_works = True   # False: ShowItems "fails", so the fallback runs
+
+    def open_url(self, url):
+        self.opened.append(Path(url.toLocalFile()))
+        return True
+
+    def show_items(self, uri, fallback):
+        self.shown.append(uri)
+        if not self.show_items_works:
+            fallback()
+
+
+@pytest.fixture(autouse=True)
+def desktop_calls(monkeypatch):
+    """For every GUI test: never launch apps or file managers on the real desktop."""
+    from PySide6.QtGui import QDesktopServices
+
+    from pdfdesk.gui import desktop
+
+    recorder = Desktop()
+    monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(recorder.open_url))
+    monkeypatch.setattr(desktop, "_show_items", recorder.show_items)
+    return recorder
 
 
 class Dialogs:

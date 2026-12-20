@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from pathlib import Path
 
 import pikepdf
@@ -11,8 +12,8 @@ import pymupdf
 import pytest
 
 from pdfdesk import cli
-from pdfdesk.core.errors import InputError, PasswordRequired, ToolCancelled
-from pdfdesk.core.optimize import compress, repair
+from pdfdesk.core.errors import InputError, OptionError, PasswordRequired, ToolCancelled
+from pdfdesk.core.optimize import compress, ocr, repair
 from pdfdesk.core.registry import get_tool
 from pdfdesk.core.runner import run_tool
 from tests.helpers import page_texts, requires_program
@@ -178,3 +179,84 @@ def test_repair_through_the_runner(sample_pdf, tmp_path):
 def test_repair_from_the_cli(sample_pdf):
     assert cli.main(["repair", str(sample_pdf)]) == 0
     assert sample_pdf.with_name("sample-repair.pdf").exists()
+
+
+# ---- OCR ------------------------------------------------------------------------------
+
+ocrmypdf = pytest.mark.skipif(
+    not (shutil.which("ocrmypdf") and shutil.which("tesseract")),
+    reason="ocrmypdf and tesseract are not installed")
+
+
+def scanned_pdf(folder: Path, lines=("Hello OCR world", "Second line here"),
+                name: str = "scan.pdf") -> Path:
+    """A page that is only a picture of text (as a scanner makes): no text layer."""
+    with pymupdf.open() as source:
+        page = source.new_page()
+        for i, line in enumerate(lines):
+            page.insert_text((72, 120 + 50 * i), line, fontsize=28)
+        pix = page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+    path = folder / name
+    with pymupdf.open() as doc:
+        page = doc.new_page()                              # A4, like the source page
+        page.insert_image(page.rect, pixmap=pix)
+        doc.save(path)
+    assert page_texts(path) == [""]                       # really no text yet
+    return path
+
+
+@ocrmypdf
+def test_ocr_makes_a_scan_searchable(tmp_path, progress_log):
+    out = ocr(scanned_pdf(tmp_path), tmp_path / "out.pdf", progress=progress_log)
+    progress_log.assert_sane()
+    text = " ".join(page_texts(out)[0].split())
+    assert "Hello OCR world" in text and "Second line here" in text
+
+
+@ocrmypdf
+def test_ocr_skips_pages_that_have_text(sample_pdf, tmp_path):
+    out = ocr(sample_pdf, tmp_path / "out.pdf")
+    assert page_texts(out) == ["Page 1", "Page 2", "Page 3"]
+
+
+@ocrmypdf
+def test_ocr_force_and_deskew(tmp_path):
+    out = ocr(scanned_pdf(tmp_path), tmp_path / "out.pdf", mode="force", deskew=True)
+    assert "Hello OCR world" in " ".join(page_texts(out)[0].split())
+
+
+@ocrmypdf
+def test_ocr_missing_language(tmp_path):
+    with pytest.raises(OptionError, match="no 'xyz' language installed") as err:
+        ocr(scanned_pdf(tmp_path), tmp_path / "out.pdf", language="eng+xyz")
+    assert err.value.option == "language"
+    assert err.value.hint == "Install it with: sudo apt install tesseract-ocr-xyz"
+
+
+@ocrmypdf
+def test_ocr_deskew_with_redo_is_refused(tmp_path):
+    with pytest.raises(OptionError, match="Straightening can't be combined") as err:
+        ocr(scanned_pdf(tmp_path), tmp_path / "out.pdf", mode="redo", deskew=True)
+    assert err.value.option == "deskew"
+
+
+@ocrmypdf
+def test_ocr_cancelled_leaves_no_output(tmp_path, cancel_after):
+    src = scanned_pdf(tmp_path)
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        ocr(src, tmp_path / "out.pdf", progress=cancel_after(2))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+@ocrmypdf
+def test_ocr_from_the_cli(tmp_path):
+    src = scanned_pdf(tmp_path)
+    assert cli.main(["ocr", str(src), "--language", "eng"]) == 0
+    assert "Hello" in page_texts(tmp_path / "scan-ocr.pdf")[0]
+
+
+def test_ocr_is_registered():
+    spec = get_tool("ocr")
+    assert (spec.name, spec.category) == ("OCR PDF", "Optimize")
+    assert [o.name for o in spec.options] == ["language", "mode", "deskew", "rotate_pages"]

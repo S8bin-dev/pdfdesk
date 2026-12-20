@@ -9,10 +9,10 @@ from typing import Annotated, Literal
 import pikepdf
 import pymupdf
 
-from pdfdesk.core.errors import InputError, PasswordRequired
+from pdfdesk.core.errors import InputError, OptionError, PasswordRequired
 from pdfdesk.core.external import run_external
 from pdfdesk.core.files import open_pdf, safe_output
-from pdfdesk.core.options import Option
+from pdfdesk.core.options import Option, Text
 from pdfdesk.core.progress import ProgressFn, noop_progress
 from pdfdesk.core.registry import tool
 
@@ -77,3 +77,59 @@ def _repair_with_mupdf(src: Path, tmp: Path, cause: Exception, progress: Progres
                              hint="No pages could be recovered.") from cause
         progress(1, 2, f"Rebuilt {doc.page_count} pages; saving…")
         doc.save(tmp, garbage=4, deflate=True, clean=True)
+
+
+# ---- OCR (OCRmyPDF + Tesseract) ---------------------------------------------------------
+
+OCR_MODES = {"skip-text": "--skip-text", "redo": "--redo-ocr", "force": "--force-ocr"}
+OCR_SECONDS_PER_PAGE = 60
+
+
+def ocr_languages() -> list[str]:
+    """Tesseract's installed languages ("eng", "deu", …), without "osd"."""
+    result = run_external(["tesseract", "--list-langs"], timeout=30)
+    lines = (result.stdout or result.stderr).splitlines()
+    return [line.strip() for line in lines[1:] if line.strip() and line.strip() != "osd"]
+
+
+@tool(name="OCR PDF", category="Optimize", inputs="pdf", output="pdf")
+def ocr(src: Path, output: Path, *,
+        language: Annotated[str, Text(
+            placeholder="eng",
+            help="Tesseract language code(s), e.g. eng, deu, eng+fra")] = "eng",
+        mode: Annotated[Literal["skip-text", "redo", "force"], Option(
+            help="skip-text = leave pages that have text; redo = replace an old OCR "
+                 "layer; force = OCR every page as an image")] = "skip-text",
+        deskew: Annotated[bool, Option(help="Straighten crooked scans")] = False,
+        rotate_pages: Annotated[bool, Option(help="Turn sideways pages upright")] = False,
+        progress: ProgressFn | None = None) -> Path:
+    """Make scanned pages searchable and copyable by recognising their text."""
+    progress = progress or noop_progress
+    wanted = [code.strip() for code in language.split("+") if code.strip()]
+    if not wanted:
+        raise OptionError("Enter a language code, e.g. eng.", option="language")
+    installed = ocr_languages()
+    missing = [code for code in wanted if code not in installed]
+    if missing:
+        raise OptionError(
+            f"Tesseract has no '{missing[0]}' language installed "
+            f"(installed: {', '.join(installed) or 'none'}).", option="language",
+            hint=f"Install it with: sudo apt install tesseract-ocr-{missing[0]}")
+    if deskew and mode == "redo":
+        raise OptionError("Straightening can't be combined with redo; use force instead.",
+                          option="deskew")
+    with open_pdf(src) as doc:                     # clear errors for bad or locked files
+        pages = doc.page_count
+    progress(0, 1, f"Recognising text on {pages} pages…")
+    command = ["ocrmypdf", "--quiet", OCR_MODES[mode], "-l", "+".join(wanted),
+               "--output-type", "pdf"]
+    if deskew:
+        command.append("--deskew")
+    if rotate_pages:
+        command.append("--rotate-pages")
+    with safe_output(output) as tmp:
+        run_external([*command, str(src), str(tmp)],
+                     timeout=120 + OCR_SECONDS_PER_PAGE * pages, progress=progress,
+                     message="Recognising text…")
+        progress(1, 1, "Done")
+    return output

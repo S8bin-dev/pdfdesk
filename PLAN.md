@@ -167,7 +167,8 @@ Chain tools into saved recipes (e.g. "Scan → OCR → Compress → Protect"), b
   - [x] Split · [x] Rotate · [x] Remove pages · [x] Images → PDF · [x] PDF → images (all 6 tools done, 282 tests pass)
 - [ ] Phase 3: GUI shell (design in `docs/gui-design.md`)
   - [x] 3a: main window, home grid (category chips + search), placeholder tool page, `pdfdesk-gui` / `python -m pdfdesk.gui`, pytest-qt (329 tests pass)
-  - [ ] 3b: generic tool page · [ ] 3c: worker + result screen · [ ] 3d: light/dark theme · [ ] 3e: polish
+  - [x] 3b: generic tool page (files with drag-and-drop, options form, output, Run); all 6 tools run from the GUI (411 tests pass)
+  - [ ] 3c: worker + result screen · [ ] 3d: light/dark theme · [ ] 3e: polish
 - [ ] Phase 4: `/newtool` skill + 7 tools
 - [ ] Phase 5: Conversions + OCR
 - [ ] Phase 6: Visual tools

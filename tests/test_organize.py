@@ -4,15 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pymupdf
 import pytest
 
 from pdfdesk import cli
 from pdfdesk.core.errors import InputError, OptionError, PasswordRequired, ToolCancelled
-from pdfdesk.core.organize import merge, remove_pages, split
+from pdfdesk.core.organize import merge, organize, parse_order, remove_pages, split
 from pdfdesk.core.pages import PageSpec
 from pdfdesk.core.registry import get_tool
 from pdfdesk.core.runner import run_tool
-from tests.helpers import page_texts
+from tests.helpers import page_rotations, page_texts
 
 # ---- merge ------------------------------------------------------------------
 
@@ -238,3 +239,82 @@ def test_remove_pages_from_the_cli(seven, capsys):
     assert page_texts(seven.with_name("doc-remove-pages.pdf")) == ["P6", "P7"]
     assert cli.main(["remove-pages", str(seven), "--pages", "all"]) == 1
     assert "would remove all 7 pages" in capsys.readouterr().err
+
+
+# ---- organize pages ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, plan", [
+    ("3, 1, 2", [(2, 0), (0, 0), (1, 0)]),
+    ("1-3", [(0, 0), (1, 0), (2, 0)]),
+    ("3-1", [(2, 0), (1, 0), (0, 0)]),                 # a range can run backwards
+    ("2@90, 2@-90, 1@180", [(1, 90), (1, 270), (0, 180)]),
+    ("last, 1-2@270", [(2, 0), (0, 270), (1, 270)]),
+    (" 1 ,, 1 ", [(0, 0), (0, 0)]),                    # repeats are copies; blanks skipped
+])
+def test_parse_order(text, plan):
+    assert parse_order(text, 3) == plan
+
+
+@pytest.mark.parametrize("text, message", [
+    ("", "Enter the pages in their new order"),
+    ("1, x", "'x' isn't a page"),
+    ("4", "Page 4 doesn't exist: the PDF has 3 pages"),
+    ("0-2", "pages start at 1"),
+    ("1@45", "turn by 90, 180 or 270"),
+    ("1-2-3", "isn't a page"),
+])
+def test_parse_order_errors(text, message):
+    with pytest.raises(OptionError, match=message) as err:
+        parse_order(text, 3)
+    assert err.value.option == "order"
+
+
+def test_organize_is_registered():
+    spec = get_tool("organize")
+    assert (spec.name, spec.category) == ("Organize Pages", "Organize")
+    assert [(o.name, o.required) for o in spec.options] == [("order", True)]
+
+
+def test_organize_reorders_rotates_copies_and_drops(sample_pdf, tmp_path, progress_log):
+    out = organize(sample_pdf, tmp_path / "out.pdf", order="3, 1@90, 1", progress=progress_log)
+    progress_log.assert_sane()
+    assert page_texts(out) == ["Page 3", "Page 1", "Page 1"]      # page 2 left out
+    assert page_rotations(out) == [0, 90, 0]                    # the copy turns on its own
+    assert page_texts(sample_pdf) == ["Page 1", "Page 2", "Page 3"]
+
+
+def test_organize_adds_to_an_existing_rotation(sample_pdf, tmp_path):
+    turned = organize(sample_pdf, tmp_path / "a.pdf", order="1@90, 2, 3")
+    out = organize(turned, tmp_path / "b.pdf", order="1@270, 2@180")
+    assert page_rotations(out) == [0, 180]
+
+
+def test_organize_keeps_links(tmp_path):
+    src = tmp_path / "links.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(50, 50, 150, 70),
+                          "uri": "https://example.com/"})
+        doc.new_page()
+        doc.save(src)
+    out = organize(src, tmp_path / "out.pdf", order="2, 1")
+    with pymupdf.open(out) as doc:
+        assert [link["uri"] for link in doc[1].get_links()] == ["https://example.com/"]
+
+
+def test_organize_cancelled_leaves_no_output(sample_pdf, tmp_path, cancel_after):
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        organize(sample_pdf, tmp_path / "out.pdf", order="3, 2, 1", progress=cancel_after(2))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_organize_needs_an_order(sample_pdf, tmp_path):
+    with pytest.raises(OptionError, match="Order is required"):
+        run_tool(get_tool("organize"), [sample_pdf], tmp_path / "out.pdf", {})
+
+
+def test_organize_from_the_cli(sample_pdf):
+    assert cli.main(["organize", str(sample_pdf), "--order", "3-1"]) == 0
+    assert page_texts(sample_pdf.with_name("sample-organize.pdf")) == [
+        "Page 3", "Page 2", "Page 1"]

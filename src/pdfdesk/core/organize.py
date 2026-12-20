@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Annotated
 
@@ -93,4 +94,69 @@ def remove_pages(src: Path, output: Path, *,
         doc.delete_pages(sorted(doomed))
         doc.save(tmp, garbage=3, deflate=True)
         progress(1, 1, f"Removed {len(doomed)} pages")
+    return output
+
+
+# ---- organize -------------------------------------------------------------------------------
+
+_ORDER_ITEM = re.compile(r"(\d+|last)(?:-(\d+|last))?(?:@(-?\d+))?")
+_ORDER_HELP = ("List pages in the new order, e.g. 3, 1, 2@90, 5-7: a range can run "
+               "backwards (7-5), @90/180/270 turns a page, pages left out are removed.")
+
+
+def parse_order(text: str, page_count: int) -> list[tuple[int, int]]:
+    """ "3, 1, 2@90, 7-5" → [(2, 0), (0, 0), (1, 90), (6, 0), (5, 0), (4, 0)]:
+    (0-based page, extra clockwise turn). Pages may repeat; "last" is the last page."""
+    def number(token: str) -> int:
+        page = page_count if token == "last" else int(token)
+        if page == 0:
+            raise OptionError(f"'{part}': pages start at 1.", option="order")
+        if page > page_count:
+            raise OptionError(f"Page {page} doesn't exist: the PDF has {page_count} "
+                              f"page{'s' if page_count != 1 else ''}.", option="order")
+        return page
+
+    result: list[tuple[int, int]] = []
+    for part in re.sub(r"\s+", "", text).lower().split(","):
+        if not part:
+            continue
+        match = _ORDER_ITEM.fullmatch(part)
+        if not match:
+            raise OptionError(f"'{part}' isn't a page, a range or page@angle.",
+                              option="order", hint=_ORDER_HELP)
+        start = number(match[1])
+        end = number(match[2]) if match[2] else start
+        turn = int(match[3] or 0)
+        if turn % 90:
+            raise OptionError(f"'{part}': pages turn by 90, 180 or 270 degrees.",
+                              option="order")
+        step = 1 if end >= start else -1
+        result += [(page - 1, turn % 360) for page in range(start, end + step, step)]
+    if not result:
+        raise OptionError("Enter the pages in their new order, e.g. 3, 1, 2.",
+                          option="order", hint=_ORDER_HELP)
+    return result
+
+
+@tool(name="Organize Pages", category="Organize", inputs="pdf", output="pdf")
+def organize(src: Path, output: Path, *,
+             order: Annotated[str, Text(placeholder="3, 1, 2@90, 5-7",
+                                        help="Pages in their new order; @90 turns a page, "
+                                             "pages left out are removed")],
+             progress: ProgressFn | None = None) -> Path:
+    """Reorder, rotate, copy and remove pages in one go."""
+    progress = progress or noop_progress
+    with open_pdf(src) as doc, safe_output(output) as tmp:
+        plan = parse_order(order, doc.page_count)
+        with pymupdf.open() as new:
+            for i, (index, turn) in enumerate(plan):
+                # Page by page (not doc.select) so a repeated page is a real copy that
+                # can be turned on its own.
+                new.insert_pdf(doc, from_page=index, to_page=index, links=True,
+                               annots=True)
+                if turn:
+                    page = new[-1]
+                    page.set_rotation((page.rotation + turn) % 360)
+                progress(i + 1, len(plan), f"Page {i + 1} of {len(plan)}")
+            new.save(tmp, garbage=3, deflate=True)
     return output

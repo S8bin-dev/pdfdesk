@@ -42,6 +42,7 @@ TOOL_MODULES: tuple[str, ...] = (
     "pdfdesk.core.edit",
     "pdfdesk.core.convert_to",
     "pdfdesk.core.convert_from",
+    "pdfdesk.core.optimize",
 )
 
 # Option names that would clash with the runner or with CLI flags.

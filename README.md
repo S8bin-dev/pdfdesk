@@ -101,5 +101,5 @@ repository. Tests for tools whose program isn't installed are skipped.
 
 ## Licence
 
-AGPL-3.0-or-later. PyMuPDF and Ghostscript are AGPL, and PDFDesk uses the
-same licence.
+AGPL-3.0-or-later (full text in [`LICENSE`](LICENSE)). PyMuPDF and
+Ghostscript are AGPL, and PDFDesk uses the same licence.

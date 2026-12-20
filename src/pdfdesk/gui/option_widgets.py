@@ -62,11 +62,14 @@ class OptionWidget(QWidget):
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
 
-    def _set_editor(self, editor: QWidget) -> None:
+    def _set_editor(self, editor: QWidget, *, stretch: bool = True) -> None:
+        """`stretch=False` for short values (numbers, choices): natural width, left-aligned."""
         self.editor = editor             # the focusable child; tests and tooltips use it
         editor.setToolTip(self.opt.help)
         editor.setAccessibleName(self.opt.label)
-        self._layout.addWidget(editor, 1)
+        self._layout.addWidget(editor, 1 if stretch else 0)
+        if not stretch:
+            self._layout.addStretch(1)
         self.setFocusProxy(editor)
 
     def _initial(self) -> Any:
@@ -96,10 +99,11 @@ class BoolOption(OptionWidget):
 class ChoiceOption(OptionWidget):
     def __init__(self, opt: OptionSpec, parent: QWidget | None = None) -> None:
         super().__init__(opt, parent)
-        self._set_editor(QComboBox())
-        self.editor.addItems(list(opt.choices or ()))
-        self.editor.currentIndexChanged.connect(self.changed)
-        self._layout.addStretch(1)
+        combo = QComboBox()
+        combo.addItems(list(opt.choices or ()))
+        combo.setMinimumWidth(160)
+        self._set_editor(combo, stretch=False)
+        combo.currentIndexChanged.connect(self.changed)
         self.set_raw_value(self._initial())
 
     def raw_value(self) -> str | None:
@@ -127,9 +131,8 @@ class NumberOption(OptionWidget):
             box.setRange(float(lo), float(hi))
         if meta.step:
             box.setSingleStep(int(meta.step) if is_int else meta.step)
-        box.setMinimumWidth(110)
-        self._set_editor(box)
-        self._layout.addStretch(1)
+        box.setMinimumWidth(160)
+        self._set_editor(box, stretch=False)
         box.valueChanged.connect(self.changed)
         initial = self._initial()
         self.set_raw_value(initial if initial is not None else box.minimum())

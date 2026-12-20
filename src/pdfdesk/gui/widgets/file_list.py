@@ -101,14 +101,19 @@ class FileList(QWidget):
         noun = kind_noun(spec)
         many = spec.multiple
 
+        add_text = "Add files\u2026" if many else "Choose file\u2026"
         self.list = _DropList(f"Drop {noun} file{'s' if many else ''} here, "
-                              "or click Add files\u2026", reorderable=many)
-        self.list.setMinimumHeight(130 if many else 64)
+                              f"or click {add_text}", reorderable=many)
+        if many:
+            self.list.setMinimumHeight(130)
+            self.list.setMaximumHeight(240)
+        else:
+            self.list.setFixedHeight(48)           # room for one file
         self.list.paths_dropped.connect(self.add_paths)
         self.list.reordered.connect(self.files_changed)
         self.list.itemSelectionChanged.connect(self._update_buttons)
 
-        self.add_button = QPushButton("Add files\u2026" if many else "Choose file\u2026")
+        self.add_button = QPushButton(add_text)
         self.add_button.clicked.connect(self.open_dialog)
         self.remove_button = QPushButton("Remove")
         self.remove_button.clicked.connect(self.remove_selected)

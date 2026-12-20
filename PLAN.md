@@ -140,6 +140,9 @@ Each phase has: **what we build**, **the Claude Code skill you learn**, **exampl
 ### Stretch: Workflows
 Chain tools into saved recipes (e.g. "OCR → Compress → Protect"), batch mode for whole folders.
 
+### Later ideas
+- **Open PDFs with PDFDesk**: add it to the file manager's "Open With" menu for PDFs. This needs a design choice first: which tool opens? (left out of Phase 8, decision P14 in `docs/packaging-design.md`)
+
 ---
 
 ## 5. Working rules for every session
@@ -210,4 +213,7 @@ Chain tools into saved recipes (e.g. "OCR → Compress → Protect"), batch mode
   - [x] Visual editors: Organize thumbnails · Fill Form fields · Sign pad (draw / type) (834 tests pass)
   - [x] Page-preview editors: Redact (drag boxes, search hits) · Edit PDF (click to place text, drag white-out / boxes) (845 tests pass)
 - Phase 7 (Scan to PDF, Summarize, Translate) was dropped on 2026-12-20: we won't build it.
-- [ ] Phase 8: Package + GitHub
+- [ ] Phase 8: Package + GitHub (decisions P1–P14 in `docs/packaging-design.md`)
+  - [x] Build half: app icon (SVG) · README · PyInstaller bundle (`pdfdesk-gui` + `pdfdesk` in one folder) · `check_bundle.py --offline`: all 29 tools pass with no network · app menu launcher, installed to `~/.local` (874 tests pass)
+  - [ ] You: open PDFDesk from the app menu with Wi-Fi off and run a few tools from the window (checks the bundled GUI's worker process)
+  - [ ] GitHub half: push the repo, `/install-github-app`, an issue that tags `@claude`, automatic PR review (with you, step by step)

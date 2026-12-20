@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget, QWidget
@@ -27,7 +28,7 @@ class MainWindow(QMainWindow):
         self._last_tool_id: str | None = None
 
         self.home = HomePage(tools)
-        self.tool_page = ToolPage()
+        self.tool_page = ToolPage(tools)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.home)
         self.stack.addWidget(self.tool_page)
@@ -35,6 +36,7 @@ class MainWindow(QMainWindow):
 
         self.home.tool_chosen.connect(self.open_tool)
         self.tool_page.back_requested.connect(self.show_home)
+        self.tool_page.use_output.connect(self.use_output_in)
 
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(640, 480)
@@ -47,6 +49,12 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.tool_page)
         self.setWindowTitle(f"{spec.name} \u2014 {APP_NAME}")
         self.tool_page.back_button.setFocus()
+
+    def use_output_in(self, tool_id: str, paths: list[Path]) -> None:
+        """The result bar's "Use in" menu: open `tool_id` with the output files
+        loaded. The same tool keeps its options; only the files are replaced."""
+        self.open_tool(tool_id)
+        self.tool_page.load_files(paths)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """While a tool runs, ask first. On Yes, cancel it and close once its

@@ -138,6 +138,30 @@ def test_close_while_running_and_yes_cancels_then_closes(qtbot, running_window, 
     assert sorted(tmp_path.iterdir()) == [sample_pdf]       # nothing saved
 
 
+# ---- "Use in" another tool -------------------------------------------------
+
+def test_use_in_opens_the_tool_with_the_output_files(qtbot, sample_pdf, dialogs):
+    win = build_main_window()                      # the real registry
+    qtbot.addWidget(win)
+    win.show()
+    win.open_tool("split")
+    page = win.tool_page
+    page.files.add_paths([sample_pdf])
+    page.form.widgets["every"].set_raw_value(1)
+    with qtbot.waitSignal(page.run_done, timeout=TIMEOUT) as blocker:
+        page.run()
+    parts = blocker.args[0].outputs
+    assert len(parts) == 3
+
+    merge = next(a for a in page.result_bar.use_menu.actions() if a.text() == "Merge PDF")
+    merge.trigger()
+    assert page.spec.id == "merge"
+    assert win.windowTitle() == "Merge PDF \u2014 PDFDesk"
+    assert page.files.paths() == parts
+    assert page.run_button.isEnabled()             # ready to merge them back
+    assert not page.result_bar.isVisible()
+
+
 def test_build_main_window_uses_the_registry(qtbot):
     win = build_main_window()
     qtbot.addWidget(win)

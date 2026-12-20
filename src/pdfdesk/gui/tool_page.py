@@ -11,7 +11,7 @@ follows the tool's progress reports, and Cancel stops it at the next one.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -69,13 +69,17 @@ class ToolPage(QWidget):
 
     A run emits `run_started`, then `run_done(result)` once its thread has
     stopped: the `ToolResult`, or None after an error or Cancel.
+
+    `tools` are offered under "Use in" after a run; picking one emits
+    `use_output(tool_id, paths)` (the main window opens that tool).
     """
 
     back_requested = Signal()
     run_started = Signal()
     run_done = Signal(object)
+    use_output = Signal(str, list)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, tools: Sequence[ToolSpec] = (), parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setStyleSheet(TOOL_PAGE_QSS)
         self.setAcceptDrops(True)
@@ -84,7 +88,8 @@ class ToolPage(QWidget):
         self.form: OptionForm | None = None
         self.output: OutputPicker | None = None
         self._last_result = ""          # "Cancelled." after a cancelled run
-        self.result_bar = ResultBar()   # "Saved …" + Open / Show in folder after a run
+        self.result_bar = ResultBar(tools)   # "Saved …" + Open / Show in folder / Use in
+        self.result_bar.use_output.connect(self.use_output)
         # The run in progress: references kept until its thread has stopped.
         self._worker: ToolWorker | None = None
         self._thread = None
@@ -218,6 +223,12 @@ class ToolPage(QWidget):
             found.append("Choose where to save the result.")
         return found
 
+    def load_files(self, paths: Iterable[Path]) -> None:
+        """Replace the file list with `paths` (e.g. another tool's output)."""
+        if self.files is not None and not self.is_running():
+            self.files.clear()
+            self.files.add_paths(paths)
+
     def _files_changed(self) -> None:
         paths = self.files.paths()
         self.output.suggest(default_output(self.spec, paths) if paths else None)
@@ -334,7 +345,7 @@ class ToolPage(QWidget):
             # user-chosen). First, because a changed output hides the result bar.
             self.output.suggest(default_output(self.spec, self._run_inputs))
             self.result_bar.show_result(self._describe(result, self._run_output),
-                                        self._run_output)
+                                        self._run_output, result.outputs, self.spec.output.kind)
         self._last_result = "Cancelled." if isinstance(outcome, ToolCancelled) else ""
         self._update_run()
 

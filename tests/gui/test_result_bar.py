@@ -10,10 +10,10 @@ pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import Qt  # noqa: E402
 
-from pdfdesk.core.registry import get_tool  # noqa: E402
+from pdfdesk.core.registry import all_tools, get_tool, load_tools  # noqa: E402
 from pdfdesk.gui import desktop  # noqa: E402
 from pdfdesk.gui.tool_page import ToolPage  # noqa: E402
-from pdfdesk.gui.widgets.result_bar import ResultBar  # noqa: E402
+from pdfdesk.gui.widgets.result_bar import ResultBar, compatible_tools  # noqa: E402
 
 TIMEOUT = 10_000          # ms
 
@@ -114,6 +114,73 @@ def test_reopening_the_same_tool_keeps_it(qtbot, page, sample_pdf):
     run(qtbot, page, "rotate", [sample_pdf])
     page.set_tool(get_tool("rotate"))
     assert page.result_bar.isVisible()
+
+
+# ---- "Use in" another tool -----------------------------------------------------
+
+def test_compatible_tools_match_kind_and_count(make_tool):
+    one = make_tool("one", "One", "Edit", inputs="pdf")
+    many = make_tool("many", "Many", "Organize", inputs="pdf{2,}")
+    two_or_three = make_tool("few", "Few", "Organize", inputs="pdf{2,3}")
+    images = make_tool("img", "Img", "Convert to PDF", inputs="image+")
+    tools = [one, many, two_or_three, images]
+    ids = lambda kind, n: [t.id for t in compatible_tools(tools, kind, n)]  # noqa: E731
+    assert ids("pdf", 1) == ["one"]
+    assert ids("pdf", 2) == ["many", "few"]
+    assert ids("pdf", 4) == ["many"]
+    assert ids("image", 3) == ["img"]
+    assert ids("docx", 1) == []
+
+
+@pytest.fixture
+def full_page(qtbot, dialogs):
+    """A tool page offering every registered tool under "Use in"."""
+    load_tools()
+    widget = ToolPage(all_tools())
+    qtbot.addWidget(widget)
+    widget.show()
+    return widget
+
+
+def menu_names(page):
+    return [action.text() for action in page.result_bar.use_menu.actions()]
+
+
+def test_one_pdf_offers_the_one_pdf_tools(qtbot, full_page, sample_pdf):
+    run(qtbot, full_page, "rotate", [sample_pdf])
+    names = menu_names(full_page)
+    assert "Rotate PDF" in names                        # rotate again
+    assert "Split PDF" in names
+    assert "Merge PDF" not in names                     # needs 2 or more
+    assert "Images to PDF" not in names                 # wrong kind
+    assert not full_page.result_bar.use_button.isHidden()
+
+
+def test_split_parts_can_be_merged(qtbot, full_page, sample_pdf, tmp_path):
+    result = run(qtbot, full_page, "split", [sample_pdf], every=2)
+    assert len(result.outputs) == 2
+    assert menu_names(full_page) == ["Merge PDF"]
+    with qtbot.waitSignal(full_page.use_output) as blocker:
+        full_page.result_bar.use_menu.actions()[0].trigger()
+    assert blocker.args == ["merge", result.outputs]
+
+
+def test_page_images_can_go_back_to_pdf(qtbot, full_page, sample_pdf):
+    run(qtbot, full_page, "pdf-to-images", [sample_pdf])
+    assert menu_names(full_page) == ["Images to PDF"]
+
+
+def test_no_matching_tool_hides_the_button(qtbot, page, sample_pdf):
+    run(qtbot, page, "rotate", [sample_pdf])             # this page has no tool list
+    assert page.result_bar.use_button.isHidden()
+
+
+def test_load_files_replaces_the_list(qtbot, full_page, sample_pdf, make_pdf):
+    full_page.set_tool(get_tool("merge"))
+    full_page.files.add_paths([sample_pdf, make_pdf("b.pdf")])
+    c, d = make_pdf("c.pdf"), make_pdf("d.pdf")
+    full_page.load_files([c, d])
+    assert full_page.files.paths() == [c, d]
 
 
 # ---- desktop helpers ---------------------------------------------------------

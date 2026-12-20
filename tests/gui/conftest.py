@@ -10,9 +10,8 @@ first test that uses `qtbot`); a conftest is imported before any test runs.
 """
 
 import dataclasses
+import functools
 import os
-import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -21,14 +20,16 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 from pdfdesk.core.registry import FileSpec, ToolSpec  # noqa: E402
+from tests.gui.fake_tools import FileEvent, returns_output, waits_for  # noqa: E402
 
 
 def _fake_tool(tool_id: str, name: str, category: str, description: str = "Does things.",
                inputs: str = "pdf", output: str = "pdf") -> ToolSpec:
-    """A ToolSpec that isn't registered: GUI tests stay stable as real tools are added."""
+    """A ToolSpec that isn't registered: GUI tests stay stable as real tools are added.
+    Its function must be importable (it runs in a worker process): see fake_tools.py."""
     return ToolSpec(id=tool_id, name=name, category=category, description=description,
                     inputs=FileSpec.parse(inputs), output=FileSpec.parse(output),
-                    options=(), func=lambda src, output, *, progress=None: output)
+                    options=(), func=returns_output)
 
 
 @pytest.fixture
@@ -101,30 +102,22 @@ def dialogs(monkeypatch):
 
 
 class SlowTool:
-    """A fake tool that keeps reporting "Half way" (1 of 2) every 10 ms until
-    `release` is set, then finishes. Like a real tool it reports progress
-    regularly, so Cancel stops it at any time. `spec` is unregistered; id
-    "slow", name "Slow"."""
+    """A fake tool (`fake_tools.waits_for`) that keeps reporting "Half way"
+    (1 of 2) until `release.set()`, then finishes. Like a real tool it reports
+    progress regularly, so Cancel stops it at any time. `spec` is unregistered;
+    id "slow", name "Slow". The release file lives outside the test's tmp_path."""
 
-    def __init__(self) -> None:
-        self.release = threading.Event()
-        self.spec = dataclasses.replace(_fake_tool("slow", "Slow", "Edit"), func=self._run)
-
-    def _run(self, src, output, *, progress):
-        deadline = time.monotonic() + 10
-        while not self.release.wait(0.01):
-            progress(1, 2, "Half way")      # raises ToolCancelled once cancelled
-            assert time.monotonic() < deadline, "slow tool was never released"
-        progress(2, 2, "Done")
-        output.write_bytes(b"%PDF-1.7\n")
-        return output
+    def __init__(self, folder: Path) -> None:
+        self.release = FileEvent(folder / "release")
+        self.spec = dataclasses.replace(_fake_tool("slow", "Slow", "Edit"),
+                                        func=functools.partial(waits_for, self.release.path))
 
 
 @pytest.fixture
-def slow_tool():
-    tool = SlowTool()
+def slow_tool(tmp_path_factory):
+    tool = SlowTool(tmp_path_factory.mktemp("slow-tool"))
     yield tool
-    tool.release.set()                      # never leave a worker thread hanging
+    tool.release.set()                      # never leave a worker process hanging
 
 
 @pytest.fixture

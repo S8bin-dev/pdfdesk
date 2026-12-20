@@ -13,6 +13,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from pdfdesk.core.errors import PdfDeskError
+from pdfdesk.core.process import ToolCrashed
 
 
 def error_box(parent: QWidget | None, exc: BaseException) -> QMessageBox:
@@ -26,8 +27,12 @@ def error_box(parent: QWidget | None, exc: BaseException) -> QMessageBox:
         box = QMessageBox(QMessageBox.Icon.Critical, "Unexpected error",
                           "Something went wrong inside PDFDesk. This is a bug, not your fault.",
                           QMessageBox.StandardButton.Ok, parent)
-        box.setInformativeText(f"{type(exc).__name__}: {exc}")
-        box.setDetailedText("".join(traceback.format_exception(exc)))
+        if isinstance(exc, ToolCrashed):     # a bug in the worker process: its own traceback
+            box.setInformativeText(f"{exc.type_name}: {exc.message}")
+            box.setDetailedText(exc.traceback_text or "(no traceback: the process ended)")
+        else:
+            box.setInformativeText(f"{type(exc).__name__}: {exc}")
+            box.setDetailedText("".join(traceback.format_exception(exc)))
     return box
 
 

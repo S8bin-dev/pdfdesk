@@ -1,8 +1,9 @@
 """Running tools from the GUI, end to end: files in, click Run, check the output.
 
-Tools run on a background thread, so `click_run` waits for the page's
-`run_done` signal. Dialogs never open: the `dialogs` fixture (conftest.py)
-replaces the `messages` dialogs with recorders.
+Tools run in a worker process, so `click_run` waits for the page's `run_done`
+signal, and fake tools come from fake_tools.py (importable by the child).
+Dialogs never open: the `dialogs` fixture (conftest.py) replaces the
+`messages` dialogs with recorders.
 """
 
 import dataclasses
@@ -17,9 +18,11 @@ from PySide6.QtGui import QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from pdfdesk.core.errors import InputError  # noqa: E402
+from pdfdesk.core.process import ToolCrashed  # noqa: E402
 from pdfdesk.core.registry import get_tool  # noqa: E402
 from pdfdesk.gui import messages  # noqa: E402
 from pdfdesk.gui.tool_page import ToolPage  # noqa: E402
+from tests.gui import fake_tools  # noqa: E402
 from tests.helpers import page_rotations, page_texts  # noqa: E402
 
 
@@ -267,14 +270,12 @@ def test_user_error_is_shown_and_marks_the_option(qtbot, page, sample_pdf, tmp_p
 
 
 def test_bug_in_a_tool_is_shown_not_crashed(qtbot, page, sample_pdf, make_tool, dialogs):
-    def boom(src, output, *, progress=None):
-        raise RuntimeError("kaboom")
-
-    spec = dataclasses.replace(make_tool("boom", "Boom", "Edit"), func=boom)
+    spec = dataclasses.replace(make_tool("boom", "Boom", "Edit"), func=fake_tools.boom)
     page.set_tool(spec)
     page.files.add_paths([sample_pdf])
     click_run(qtbot, page)
-    assert [type(e) for e in dialogs.errors] == [RuntimeError]
+    assert [type(e) for e in dialogs.errors] == [ToolCrashed]    # from the worker process
+    assert dialogs.errors[0].type_name == "RuntimeError"
     assert QApplication.overrideCursor() is None
     assert page.run_button.isEnabled()                         # can try again
 
@@ -299,6 +300,15 @@ def test_error_box_for_bugs_has_the_traceback(qtbot):
     assert box.icon() == QMessageBox.Icon.Critical
     assert box.informativeText() == "ValueError: bad state"
     assert "Traceback" in box.detailedText()
+
+
+def test_error_box_for_a_crash_in_the_worker_process(qtbot):
+    crash = ToolCrashed("ZeroDivisionError", "division by zero", "Traceback (child):\n  ...")
+    box = messages.error_box(None, crash)
+    qtbot.addWidget(box)
+    assert box.icon() == QMessageBox.Icon.Critical
+    assert box.informativeText() == "ZeroDivisionError: division by zero"
+    assert box.detailedText() == "Traceback (child):\n  ..."    # the child's, not ours
 
 
 @pytest.mark.parametrize("answer, expected", [

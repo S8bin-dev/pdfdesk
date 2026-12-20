@@ -1,17 +1,20 @@
 """Running tools from the GUI, end to end: files in, click Run, check the output.
 
-Dialogs never open: `dialogs` replaces `messages.show_error` and
-`messages.confirm_overwrite` with recorders.
+Tools run on a background thread, so `click_run` waits for the page's
+`run_done` signal. Dialogs never open: `dialogs` replaces `messages.show_error`
+and `messages.confirm_overwrite` with recorders.
 """
 
 import dataclasses
+import threading
 
 import pymupdf
 import pytest
 
 pytest.importorskip("pytestqt")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl  # noqa: E402
+from PySide6.QtGui import QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from pdfdesk.core.errors import InputError  # noqa: E402
@@ -43,12 +46,18 @@ def dialogs(monkeypatch):
     return recorder
 
 
+TIMEOUT = 10_000          # ms
+
+
 @pytest.fixture
 def page(qtbot, dialogs):
     widget = ToolPage()
     qtbot.addWidget(widget)
     widget.show()
-    return widget
+    yield widget
+    if widget.is_running():                      # never leave a thread behind
+        with qtbot.waitSignal(widget.run_done, timeout=TIMEOUT):
+            widget.cancel()
 
 
 def prepare(page, tool_id, files, **options):
@@ -61,7 +70,35 @@ def prepare(page, tool_id, files, **options):
 
 
 def click_run(qtbot, page):
-    qtbot.mouseClick(page.run_button, Qt.MouseButton.LeftButton)
+    """Click Run and wait until the run is over; returns what run_done carried."""
+    with qtbot.waitSignal(page.run_done, timeout=TIMEOUT) as blocker:
+        qtbot.mouseClick(page.run_button, Qt.MouseButton.LeftButton)
+    return blocker.args[0]
+
+
+def blocking_tool(make_tool):
+    """A fake tool that reports "Half way" and then waits for `release`."""
+    release = threading.Event()
+
+    def waits(src, output, *, progress):
+        progress(1, 2, "Half way")
+        assert release.wait(TIMEOUT / 1000)
+        progress(2, 2, "Done")
+        output.write_bytes(b"%PDF-1.7\n")
+        return output
+
+    return dataclasses.replace(make_tool("slow", "Slow", "Edit"), func=waits), release
+
+
+def start_blocked(qtbot, page, make_tool, sample_pdf):
+    """Start a blocking run and wait until it reports progress."""
+    spec, release = blocking_tool(make_tool)
+    page.set_tool(spec)
+    page.files.add_paths([sample_pdf])
+    with qtbot.waitSignal(page.run_started, timeout=TIMEOUT):
+        qtbot.mouseClick(page.run_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: page.status.text() == "Half way", timeout=TIMEOUT)
+    return release
 
 
 # ---- every Phase 2 tool works from the GUI --------------------------------
@@ -119,8 +156,60 @@ def test_ctrl_enter_runs(qtbot, page, sample_pdf, tmp_path):
     prepare(page, "rotate", [sample_pdf])
     page.activateWindow()
     qtbot.waitActive(page)
-    qtbot.keyClick(page.run_button, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    with qtbot.waitSignal(page.run_done, timeout=TIMEOUT):
+        qtbot.keyClick(page.run_button, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
     assert (tmp_path / "sample-rotate.pdf").exists()
+
+
+# ---- while a tool runs -----------------------------------------------------
+
+def test_page_while_running(qtbot, page, make_tool, sample_pdf, tmp_path, dialogs):
+    release = start_blocked(qtbot, page, make_tool, sample_pdf)
+    assert page.is_running()
+    assert page.progress_bar.isVisible()
+    assert (page.progress_bar.value(), page.progress_bar.maximum()) == (1, 2)
+    assert page.cancel_button.isVisible() and page.cancel_button.isEnabled()
+    assert not page.run_button.isVisible()
+    assert not page.body.isEnabled()                       # form locked
+    assert page.run() is False                             # Ctrl+Enter does nothing
+
+    with qtbot.waitSignal(page.run_done, timeout=TIMEOUT) as blocker:
+        release.set()
+    assert blocker.args[0].outputs == [tmp_path / "sample-slow.pdf"]
+    assert not page.is_running()
+    assert not page.progress_bar.isVisible() and not page.cancel_button.isVisible()
+    assert page.run_button.isVisible() and page.run_button.isEnabled()
+    assert page.body.isEnabled()
+    assert dialogs.errors == []
+
+
+def test_cancel(qtbot, page, make_tool, sample_pdf, tmp_path, dialogs):
+    release = start_blocked(qtbot, page, make_tool, sample_pdf)
+    qtbot.mouseClick(page.cancel_button, Qt.MouseButton.LeftButton)
+    assert page.status.text() == "Cancelling\u2026"
+    assert not page.cancel_button.isEnabled()              # one click is enough
+    with qtbot.waitSignal(page.run_done, timeout=TIMEOUT) as blocker:
+        release.set()
+    assert blocker.args[0] is None
+    assert page.status.text() == "Cancelled."
+    assert dialogs.errors == []                            # cancelling isn't an error
+    assert sorted(tmp_path.iterdir()) == [sample_pdf]
+    assert page.run_button.isEnabled()                     # can run again
+    result = click_run(qtbot, page)                        # release is still set: no wait
+    assert result.outputs == [tmp_path / "sample-slow.pdf"]
+    assert page.status.text().startswith("Saved sample-slow.pdf")
+
+
+def test_files_dropped_while_running_are_ignored(qtbot, page, make_tool, sample_pdf, make_pdf):
+    release = start_blocked(qtbot, page, make_tool, sample_pdf)
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(make_pdf("other.pdf")))])
+    event = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime,
+                       Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    page.dropEvent(event)
+    assert page.files.paths() == [sample_pdf]
+    with qtbot.waitSignal(page.run_done, timeout=TIMEOUT):
+        release.set()
 
 
 # ---- after a run -----------------------------------------------------------
@@ -143,7 +232,8 @@ def test_existing_output_asks_first(qtbot, page, sample_pdf, tmp_path, dialogs):
 
     page.form.widgets["angle"].set_raw_value(270)
     dialogs.replace = False
-    click_run(qtbot, page)
+    qtbot.mouseClick(page.run_button, Qt.MouseButton.LeftButton)   # "No": nothing starts
+    assert not page.is_running()
     assert dialogs.confirms == [target]
     assert page_rotations(target) == [90, 90, 90]       # "No": untouched
 

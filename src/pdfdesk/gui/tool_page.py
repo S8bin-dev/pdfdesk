@@ -4,9 +4,9 @@ Everything on it is generated from the tool's registry metadata (`ToolSpec`):
 the file list from `spec.inputs`, the form from `spec.options`, the output
 field from `spec.output`. No tool has page code of its own.
 
-Run calls `runner.run_tool` directly, the same path as the CLI. Phase 3b runs
-it on the GUI thread with a busy cursor; 3c moves it to a worker thread with
-progress and Cancel.
+Run calls `runner.run_tool` (the same path as the CLI) on a background thread
+through `worker.ToolWorker`, so the window stays responsive: a progress bar
+follows the tool's progress reports, and Cancel stops it at the next one.
 """
 
 from __future__ import annotations
@@ -15,24 +15,25 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QPushButton,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
 
-from pdfdesk.core.errors import OptionError
+from pdfdesk.core.errors import OptionError, ToolCancelled
 from pdfdesk.core.registry import ToolSpec
-from pdfdesk.core.runner import ToolResult, default_output, run_tool
+from pdfdesk.core.runner import ToolResult, default_output
 from pdfdesk.gui import messages
 from pdfdesk.gui.option_widgets import OptionForm
 from pdfdesk.gui.widgets.file_list import FileList, local_paths
 from pdfdesk.gui.widgets.output_picker import OutputPicker
 from pdfdesk.gui.widgets.tool_card import CATEGORY_COLORS, DEFAULT_COLOR
+from pdfdesk.gui.worker import ToolWorker, start_worker
 
 TOOL_PAGE_QSS = """
 QLabel#toolTitle { font-size: 18pt; font-weight: bold; }
 QLabel#toolDescription { font-size: 11pt; }
 QLabel#toolInputs, QLabel#status { color: palette(placeholder-text); }
 QLabel#sectionHeader { font-size: 12pt; font-weight: bold; }
-QPushButton#backButton { padding: 5px 12px; }
+QPushButton#backButton, QPushButton#cancelButton { padding: 5px 12px; }
 QPushButton#runButton {
     padding: 7px 28px;
     font-weight: bold;
@@ -62,9 +63,15 @@ def _section(title: str, body: QWidget) -> QWidget:
 
 
 class ToolPage(QWidget):
-    """Emits `back_requested` from the Back button, Esc or Alt+Left."""
+    """Emits `back_requested` from the Back button, Esc or Alt+Left.
+
+    A run emits `run_started`, then `run_done(result)` once its thread has
+    stopped: the `ToolResult`, or None after an error or Cancel.
+    """
 
     back_requested = Signal()
+    run_started = Signal()
+    run_done = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -74,7 +81,13 @@ class ToolPage(QWidget):
         self.files: FileList | None = None
         self.form: OptionForm | None = None
         self.output: OutputPicker | None = None
-        self._last_result = ""          # "Saved …" after a successful run
+        self._last_result = ""          # "Saved …" / "Cancelled." after a run
+        # The run in progress: references kept until its thread has stopped.
+        self._worker: ToolWorker | None = None
+        self._thread = None
+        self._outcome: ToolResult | Exception | None = None
+        self._run_inputs: list[Path] = []
+        self._run_output: Path | None = None
 
         self.back_button = QPushButton("\u2190  All tools")
         self.back_button.setObjectName("backButton")
@@ -106,12 +119,23 @@ class ToolPage(QWidget):
         self.run_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.run_button.setEnabled(False)
         self.run_button.clicked.connect(self.run)
+        # Shown instead of Run while a tool runs.
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setFixedWidth(220)
+        self.progress_bar.hide()
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setObjectName("cancelButton")
+        self.cancel_button.setToolTip("Stop the tool; nothing is saved")
+        self.cancel_button.clicked.connect(self.cancel)
+        self.cancel_button.hide()
 
         top = QHBoxLayout()
         top.addWidget(self.back_button)
         top.addStretch(1)
         bottom = QHBoxLayout()
         bottom.addWidget(self.status, 1)
+        bottom.addWidget(self.progress_bar)
+        bottom.addWidget(self.cancel_button)
         bottom.addWidget(self.run_button)
 
         page = QVBoxLayout(self)
@@ -203,40 +227,90 @@ class ToolPage(QWidget):
         self.status.setText(problems[0] if problems else (self._last_result or "Ready."))
 
     # ---- running ----
-    def run(self) -> ToolResult | None:
-        """Run the tool with what's on the page. Returns the result, or None if
-        nothing ran (not ready, the user declined to replace, or an error)."""
-        if self.problems():
-            return None
+    def is_running(self) -> bool:
+        return self._thread is not None
+
+    def run(self) -> bool:
+        """Start the tool with what's on the page, on a background thread.
+        Returns True if it started; False if not ready, already running, or the
+        user declined to replace an existing output. `run_done` follows."""
+        if self.is_running() or self.problems():
+            return False
         spec, output = self.spec, self.output.path()
         inputs = self.files.paths()
         options = self.form.raw_values() if self.form is not None else {}
 
         overwrite = output.exists()
         if overwrite and not messages.confirm_overwrite(self, output, spec.output_is_dir):
-            return None
+            return False
 
-        self.run_button.setEnabled(False)
+        worker = ToolWorker(spec, inputs, output, options, overwrite=overwrite)
+        worker.progress.connect(self._on_progress)
+        worker.finished.connect(self._on_outcome)
+        worker.failed.connect(self._on_outcome)
+        self._worker, self._outcome = worker, None
+        self._run_inputs, self._run_output = inputs, output
+        self._set_running(True)
         self.status.setText(f"Running {spec.name}\u2026")
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        QApplication.processEvents()                 # paint the status before blocking
-        result = None
-        try:
-            result = run_tool(spec, inputs, output, options, overwrite=overwrite)
-        except Exception as exc:                     # noqa: BLE001 - every error is shown
-            QApplication.restoreOverrideCursor()
-            if (isinstance(exc, OptionError) and self.form is not None
-                    and exc.option in self.form.widgets):
-                self.form.show_error(exc.option, exc.message)
-            self._last_result = ""
-            messages.show_error(self, exc)
+        self._thread = start_worker(worker, on_stopped=self._on_stopped)
+        self.run_started.emit()
+        return True
+
+    def cancel(self) -> None:
+        """Stop the running tool at its next progress report; nothing is saved."""
+        if self._worker is not None and not self._worker.is_cancelled():
+            self._worker.cancel()
+            self.cancel_button.setEnabled(False)
+            self.status.setText("Cancelling\u2026")
+
+    def _set_running(self, running: bool) -> None:
+        """Lock the form and swap Run for a progress bar + Cancel (or back)."""
+        if self.body is not None:
+            self.body.setEnabled(not running)
+        self.run_button.setVisible(not running)
+        self.cancel_button.setVisible(running)
+        self.cancel_button.setEnabled(running)
+        self.progress_bar.setVisible(running)
+        self.progress_bar.setRange(0, 0)            # "busy" until the first report
+
+    def _on_progress(self, done: int, total: int, message: str) -> None:
+        if self._worker is None or self._worker.is_cancelled():
+            return                                  # keep showing "Cancelling…"
+        if total > 0:
+            self.progress_bar.setRange(0, total)
+            self.progress_bar.setValue(done)
         else:
-            QApplication.restoreOverrideCursor()
-            self._last_result = self._describe(result, output)
+            self.progress_bar.setRange(0, 0)
+        if message:
+            self.status.setText(message)
+
+    def _on_outcome(self, outcome: ToolResult | Exception) -> None:
+        self._outcome = outcome                     # handled once the thread has stopped
+
+    def _on_stopped(self) -> None:
+        """The thread has finished: unlock the page, report, emit `run_done`."""
+        thread, self._thread, self._worker = self._thread, None, None
+        thread.wait()                               # returns at once; then safe to drop
+        outcome, self._outcome = self._outcome, None
+        self._set_running(False)
+
+        result = outcome if isinstance(outcome, ToolResult) else None
+        if result is not None:
+            self._last_result = self._describe(result, self._run_output)
             # The old suggestion exists now: suggest the next free name (unless user-chosen).
-            self.output.suggest(default_output(spec, inputs))
+            self.output.suggest(default_output(self.spec, self._run_inputs))
+        elif isinstance(outcome, ToolCancelled):
+            self._last_result = "Cancelled."
+        else:
+            self._last_result = ""
         self._update_run()
-        return result
+
+        if isinstance(outcome, Exception) and not isinstance(outcome, ToolCancelled):
+            if (isinstance(outcome, OptionError) and self.form is not None
+                    and outcome.option in self.form.widgets):
+                self.form.show_error(outcome.option, outcome.message)
+            messages.show_error(self, outcome)
+        self.run_done.emit(result)
 
     def _describe(self, result: ToolResult, output: Path) -> str:
         seconds = f"{result.seconds:.1f} s"
@@ -247,11 +321,11 @@ class ToolPage(QWidget):
 
     # ---- drops anywhere on the page go to the file list ----
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if self.files is not None and local_paths(event.mimeData()):
+        if self.files is not None and not self.is_running() and local_paths(event.mimeData()):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:
         paths = local_paths(event.mimeData())
-        if self.files is not None and paths:
+        if self.files is not None and not self.is_running() and paths:
             event.acceptProposedAction()
             self.files.add_paths(paths)

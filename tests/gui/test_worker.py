@@ -67,6 +67,23 @@ def test_thread_stops_without_the_gui_event_loop(start, make_tool, sample_pdf, t
     assert thread.wait(3000)
 
 
+def test_on_stopped_comes_after_the_result(qtbot, make_tool, sample_pdf, tmp_path):
+    events = []
+    worker = ToolWorker(tool_with(make_tool, writes_in_steps), [sample_pdf], tmp_path / "out.pdf")
+    worker.finished.connect(lambda result: events.append("finished"))
+    stopped_on = []
+
+    def on_stopped():
+        events.append("stopped")
+        stopped_on.append(threading.current_thread())
+
+    thread = start_worker(worker, on_stopped=on_stopped)
+    qtbot.waitUntil(lambda: "stopped" in events, timeout=TIMEOUT)
+    assert thread.wait(TIMEOUT)
+    assert events == ["finished", "stopped"]
+    assert stopped_on == [threading.main_thread()]       # the GUI thread
+
+
 def test_runs_off_the_gui_thread(qtbot, start, make_tool, sample_pdf, tmp_path):
     seen = {}
 

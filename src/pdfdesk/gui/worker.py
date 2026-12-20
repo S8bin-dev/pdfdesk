@@ -20,7 +20,7 @@ while thread is still running").
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -75,10 +75,17 @@ class ToolWorker(QObject):
             self.finished.emit(result)
 
 
-def start_worker(worker: ToolWorker) -> QThread:
+def start_worker(worker: ToolWorker, on_stopped: Callable[[], None] | None = None) -> QThread:
     """Move `worker` to a new thread and start it. The thread quits by itself
-    after `finished` or `failed`; the caller keeps references until then."""
+    after `finished` or `failed`; the caller keeps references until then.
+
+    `on_stopped` is connected to the thread's `finished` *before* it starts (a
+    fast tool could otherwise finish first). It runs on the GUI thread after
+    the worker's own `finished`/`failed` have been delivered.
+    """
     thread = QThread()
+    if on_stopped is not None:
+        thread.finished.connect(on_stopped)
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
     # Direct: quit() is thread-safe and runs right away on the worker thread. A

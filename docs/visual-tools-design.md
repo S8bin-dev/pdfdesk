@@ -112,6 +112,29 @@ of the core steps). Changes to, or details beyond, the plan above:
   the top of the first line (baseline = y + ascender × size), lines 1.2 × size apart;
   colours `#rrggbb` or a few names. Items starting off the page are refused.
 
+## What was built (GUI editors) and decisions
+- **V16 Hook**: `gui/visual/__init__.py` maps tool id → `"module:Class"` (imported only
+  when that page opens). `ToolPage._build_body` inserts the editor as its own section
+  ("Pages", "Form fields", "Signature") between Files and Options and calls
+  `editor.load(paths)` whenever the files change. Editors write with `set_raw_value`, so
+  their values are validated exactly like typed ones.
+- **V17 Organize editor**: a `QListWidget` in icon mode with internal drag-and-drop;
+  Turn left / Turn right / Remove act on the selection; Start over reloads. The order is
+  written compactly (`order_text`: runs become ranges, also backwards). Sync is one way:
+  typing in the Order field doesn't move the thumbnails, and loading a file resets the
+  order. Thumbnails are rendered in the GUI process when the file is added (fine for
+  ordinary files; a PDF with hundreds of pages will take a few seconds).
+- **V18 Fill Form editor**: one input per field from `core.edit.form_fields` (text →
+  line edit, checkbox, choice/radio → drop-down); only fields whose value *changed* are
+  written, so untouched fields keep what the PDF has. Read-only, button and signature
+  fields are shown as labels.
+- **V19 Sign editor**: Draw (mouse pad, exported 3× and cropped to the ink) or Type (the
+  name in Z003 / URW Chancery / an italic serif, whichever is installed). The PNG goes to
+  `<temp>/pdfdesk-signatures/` and is not deleted afterwards (the user may reuse it; the OS
+  clears the temp folder).
+- Not built (yet): the page-preview editors for **Redact** (drag boxes, see hits) and
+  **Edit PDF** (click to place); both tools work from their text options meanwhile.
+
 ## GUI editors (after all the core tools)
 In order of value: **Organize** (thumbnail grid: drag to reorder, rotate, delete),
 **Redact** (preview: drag boxes, see search hits), **Sign** (signature pad + drag to place),

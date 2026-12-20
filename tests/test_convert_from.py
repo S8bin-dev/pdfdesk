@@ -76,6 +76,11 @@ def test_bad_options_refused(sample_pdf, tmp_path, raw):
         run_tool(get_tool("pdf-to-images"), [sample_pdf], tmp_path / "imgs", raw)
 
 
+def test_dpi_label_in_messages(sample_pdf, tmp_path):
+    with pytest.raises(OptionError, match="^DPI must be between 72 and 600"):
+        run_tool(get_tool("pdf-to-images"), [sample_pdf], tmp_path / "imgs", {"dpi": "50"})
+
+
 def test_cancelled_leaves_no_output(sample_pdf, tmp_path, cancel_after):
     before = sorted(tmp_path.iterdir())
     with pytest.raises(ToolCancelled):

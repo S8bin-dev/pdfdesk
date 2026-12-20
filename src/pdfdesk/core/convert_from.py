@@ -17,7 +17,7 @@ from pdfdesk.core.registry import tool
 def pdf_to_images(src: Path, output: Path, *,
                   format: Annotated[Literal["png", "jpg"], Option(
                       help="png = sharp, bigger files; jpg = smaller, for photos")] = "png",
-                  dpi: Annotated[int, Number(min=72, max=600,
+                  dpi: Annotated[int, Number(min=72, max=600, label="DPI",
                                              help="Resolution: 150 for screens, 300 for print")] = 150,
                   pages: Annotated[PageSpec, Option(help="Pages to convert, e.g. 1-3, 5")] = ALL,
                   progress: ProgressFn | None = None) -> list[Path]:

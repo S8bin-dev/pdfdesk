@@ -178,6 +178,9 @@ Chain tools into saved recipes (e.g. "Scan → OCR → Compress → Protect"), b
   - [x] Word / PowerPoint / Excel → PDF (LibreOffice) · [x] HTML → PDF (PyMuPDF Story)
   - [x] PDF → Markdown · [x] PDF → PDF/A · [x] PDF → Excel · [x] PDF → PowerPoint · [x] PDF → Word · [x] OCR (670 tests pass)
   - [x] Read-only reviewer agent `.claude/agents/pdfdesk-reviewer.md`
-- [ ] Phase 6: Visual tools
+- [ ] Phase 6: Visual tools (plan + decisions V1–V15 in `docs/visual-tools-design.md`)
+  - [x] Core + CLI + generic GUI page: Redact (true removal, tested on streams and bytes) · Sign · Organize Pages · Compare PDFs · Fill PDF Form · Edit PDF (813 tests pass)
+  - [x] Review fixes for Phases 4–5 (Ghostscript `%` names, crop with offset MediaBox, Excel numbers/formulas, slide size, pdf2docx errors, repair keeps restrictions, scaffold imports)
+  - [ ] Visual editors (thumbnails, page preview, signature pad)
 - [ ] Phase 7: Scan + Intelligence
 - [ ] Phase 8: Package + GitHub

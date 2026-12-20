@@ -84,6 +84,34 @@ for Organize.
   filled rectangle *over* the content; it hides, it does not remove: Redact removes).
   Bad JSON or a bad operation → `OptionError` naming the item.
 
+## What was built (core, 2026-12-20) and decisions made while building
+All six core tools exist with CLI + generic GUI pages + tests (813 tests pass at the end
+of the core steps). Changes to, or details beyond, the plan above:
+- **V10 Redact** search uses `page.search_for` (case-insensitive, spans line breaks);
+  patterns match per text line and each match is located with `search_for` inside that
+  line's box. Areas use the page syntax: `"2-3: 10,20,80,30"`. Tests check the words are
+  absent from extracted text, every decompressed stream, every object and the raw bytes.
+  `PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED` (the plan's constant name was wrong).
+- **V11 Sign** default `pages` is `last`; a placement that leaves the page is refused (the
+  error names x when custom, width otherwise). Image upright on rotated pages via
+  `insert_image(rotate=page.rotation)`, verified by colour halves in a test.
+- **V12 Organize** syntax also accepts `last` and backward ranges (`7-5`); pages are copied
+  one by one with `insert_pdf` (not `doc.select`) so a repeated page is a real copy that
+  can turn on its own. Links and annotations are kept.
+- **V13 Compare** pairs pages by number (simple and predictable; an inserted page shows up
+  as "every later page changed", which the summary makes obvious). Only changed pages get
+  a side-by-side page. Rotation is removed in memory (`page.remove_rotation()`) because
+  `show_pdf_page` doesn't honour a source page's /Rotate. Picture check: 50 dpi greyscale,
+  a page "looks different" when > 0.05 % of pixels differ by > 40 levels.
+- **V14 Fill Form**: names and options match in any case; editable combo boxes accept free
+  text; a literal `\n` in a value is a line break; only the first `=` splits. PyMuPDF
+  widgets hold only a *weak* reference to their page, so the page objects are kept in a
+  list while widgets are in use (otherwise "Annot is not bound to a page").
+- **V15 Edit PDF**: a single JSON object is accepted as a one-item list; `page` takes the
+  page syntax (`"1-2"`); unknown keys are errors (catches typos like `colour`); text `y` is
+  the top of the first line (baseline = y + ascender × size), lines 1.2 × size apart;
+  colours `#rrggbb` or a few names. Items starting off the page are refused.
+
 ## GUI editors (after all the core tools)
 In order of value: **Organize** (thumbnail grid: drag to reorder, rotate, delete),
 **Redact** (preview: drag boxes, see search hits), **Sign** (signature pad + drag to place),

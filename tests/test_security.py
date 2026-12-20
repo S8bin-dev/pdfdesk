@@ -13,7 +13,8 @@ from pdfdesk.core.errors import InputError, OptionError, PasswordRequired, ToolC
 from pdfdesk.core.pages import PageSpec
 from pdfdesk.core.registry import get_tool
 from pdfdesk.core.runner import run_tool
-from pdfdesk.core.security import protect, redact, sign, unlock
+from pdfdesk.core.security import (ADDED, REMOVED, compare, compare_pages, protect, redact,
+                                   sign, unlock)
 from tests.helpers import page_texts
 
 # ---- protect ----------------------------------------------------------------
@@ -426,3 +427,125 @@ def test_sign_from_the_cli(sample_pdf, signature_png):
     assert cli.main(["sign", str(sample_pdf), "--signature", str(signature_png),
                      "--pages", "1", "--position", "top-right", "--width", "40"]) == 0
     assert len(image_boxes(sample_pdf.with_name("sample-sign.pdf"), 0)) == 1
+
+
+# ---- compare ---------------------------------------------------------------------------------
+
+def write_pdf(path, pages, rotation=0, picture=None):
+    """One page per string in `pages` (lines split on '|'); `picture`: an RGB colour square
+    drawn on page 1."""
+    with pymupdf.open() as doc:
+        for text in pages:
+            page = doc.new_page()
+            for n, line in enumerate(text.split("|")):
+                page.insert_text((72, 72 + 20 * n), line, fontsize=12)
+            page.set_rotation(rotation)
+        if picture:
+            doc[0].draw_rect(pymupdf.Rect(300, 300, 500, 500), color=picture, fill=picture)
+        doc.save(path)
+    return path
+
+
+def report_text(path):
+    return "\n".join(page_texts(path))
+
+
+def marks(path, index, color):
+    """Highlight boxes of one colour drawn on report page `index`."""
+    with pymupdf.open(path) as doc:
+        return [pymupdf.Rect(d["rect"]) for d in doc[index].get_drawings()
+                if d.get("fill") and all(abs(a - b) < 0.01 for a, b in zip(d["fill"], color))]
+
+
+@pytest.fixture
+def versions(tmp_path):
+    old = write_pdf(tmp_path / "old.pdf", ["Total due: 100 dollars|Pay by Friday",
+                                           "Unchanged second page", "Appendix A"])
+    new = write_pdf(tmp_path / "new.pdf", ["Total due: 120 dollars|Pay by Friday please",
+                                           "Unchanged second page"])
+    return old, new
+
+
+def test_compare_is_registered():
+    spec = get_tool("compare")
+    assert (spec.name, spec.category) == ("Compare PDFs", "Security")
+    assert (spec.inputs.kind, spec.inputs.min, spec.inputs.max) == ("pdf", 2, 2)
+
+
+def test_compare_pages_finds_word_changes(versions):
+    with pymupdf.open(versions[0]) as old, pymupdf.open(versions[1]) as new:
+        diff = compare_pages(old[0], new[0])
+        same = compare_pages(old[1], new[1])
+        removed = [old[0].get_textbox(r + (-1, -1, 1, 1)).strip() for r in diff.removed]
+        added = [new[0].get_textbox(r + (-1, -1, 1, 1)).strip() for r in diff.added]
+    assert removed == ["100"] and added == ["120", "please"]
+    assert not same.differs and same.describe() == "Page 2: no changes"
+
+
+def test_compare_report(versions, tmp_path, progress_log):
+    out = compare(list(versions), tmp_path / "report.pdf", progress=progress_log)
+    progress_log.assert_sane()
+    text = report_text(out)
+    assert "Old: old.pdf (3 pages)" in text and "New: new.pdf (2 pages)" in text
+    assert "2 pages differ" in text
+    assert "Page 1: 1 word removed, 2 words added" in text
+    assert "Page 3: only in the old file" in text
+    assert "Page 2" not in text.split("Page 3: only")[0].split("added")[1]   # unchanged: left out
+    with pymupdf.open(out) as doc:
+        assert doc.page_count == 3                          # summary + 2 changed pages
+        assert doc[1].rect.width > doc[1].rect.height       # side by side
+    assert len(marks(out, 1, REMOVED)) == 1 and len(marks(out, 1, ADDED)) == 2
+    assert marks(out, 2, ADDED) == [] and marks(out, 2, REMOVED) == []
+
+
+def test_compare_marks_sit_on_the_words(versions, tmp_path):
+    out = compare(list(versions), tmp_path / "report.pdf")
+    with pymupdf.open(out) as doc:
+        page = doc[1]
+        [red] = marks(out, 1, REMOVED)
+        assert page.get_textbox(red).strip() == "100"
+        greens = sorted(page.get_textbox(box).strip() for box in marks(out, 1, ADDED))
+        assert greens == ["120", "please"]
+
+
+@pytest.mark.parametrize("rotation", [90, 270])
+def test_compare_rotated_pages(tmp_path, rotation):
+    old = write_pdf(tmp_path / "old.pdf", ["Alpha beta gamma"], rotation)
+    new = write_pdf(tmp_path / "new.pdf", ["Alpha delta gamma"], rotation)
+    out = compare([old, new], tmp_path / "report.pdf")
+    with pymupdf.open(out) as doc:
+        assert doc[1].get_textbox(marks(out, 1, REMOVED)[0]).strip() == "beta"
+        assert doc[1].get_textbox(marks(out, 1, ADDED)[0]).strip() == "delta"
+    with pymupdf.open(old) as doc:
+        assert doc[0].rotation == rotation                  # the input wasn't changed
+
+
+def test_compare_identical_files(sample_pdf, tmp_path):
+    out = compare([sample_pdf, sample_pdf], tmp_path / "report.pdf")
+    assert "No differences" in report_text(out)
+    with pymupdf.open(out) as doc:
+        assert doc.page_count == 1
+
+
+def test_compare_spots_a_changed_picture(tmp_path):
+    old = write_pdf(tmp_path / "old.pdf", ["Same words"], picture=(1, 0, 0))
+    new = write_pdf(tmp_path / "new.pdf", ["Same words"], picture=(0, 0, 1))
+    text = report_text(compare([old, new], tmp_path / "report.pdf"))
+    assert "Page 1: same words, but it looks different" in text
+
+
+def test_compare_needs_exactly_two_files(sample_pdf, tmp_path):
+    with pytest.raises(InputError, match="needs 2 PDF files, got 1"):
+        run_tool(get_tool("compare"), [sample_pdf], tmp_path / "out.pdf")
+
+
+def test_compare_cancelled_leaves_no_output(versions, tmp_path, cancel_after):
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        compare(list(versions), tmp_path / "report.pdf", progress=cancel_after(1))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_compare_from_the_cli(versions):
+    assert cli.main(["compare", str(versions[0]), str(versions[1])]) == 0
+    assert "1 word removed" in report_text(versions[0].with_name("old-compare.pdf"))

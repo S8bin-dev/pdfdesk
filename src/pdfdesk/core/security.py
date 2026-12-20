@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import difflib
 import re
 import secrets
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -262,4 +264,172 @@ def sign(src: Path, output: Path, *,
                               rotate=page.rotation, keep_proportion=True)
             progress(i + 1, len(chosen), f"Signed page {index + 1}")
         doc.save(tmp, garbage=3, deflate=True)
+    return output
+
+
+# ---- compare -------------------------------------------------------------------------------
+
+REMOVED = (0.85, 0.1, 0.1)          # red: words only in the old file
+ADDED = (0.1, 0.6, 0.2)             # green: words only in the new file
+CHANGED_PIXELS = 0.0005             # share of pixels that must differ to call a page changed
+REPORT_MARGIN, REPORT_GAP, REPORT_HEADER = 24, 18, 36
+
+
+@dataclass
+class PageDiff:
+    """How one pair of pages differs. `old`/`new` are 0-based page numbers (None:
+    the page exists only in the other file); boxes are in visible coordinates."""
+    old: int | None
+    new: int | None
+    removed: list[pymupdf.Rect] = field(default_factory=list)
+    added: list[pymupdf.Rect] = field(default_factory=list)
+    looks_different: bool = False
+
+    @property
+    def differs(self) -> bool:
+        return (self.old is None or self.new is None or bool(self.removed or self.added)
+                or self.looks_different)
+
+    def describe(self) -> str:
+        if self.new is None:
+            return f"Page {self.old + 1}: only in the old file"
+        if self.old is None:
+            return f"Page {self.new + 1}: only in the new file"
+        label = (f"Page {self.old + 1}" if self.old == self.new
+                 else f"Old page {self.old + 1} / new page {self.new + 1}")
+        parts = []
+        if self.removed:
+            parts.append(f"{len(self.removed)} word{'s' * (len(self.removed) != 1)} removed")
+        if self.added:
+            parts.append(f"{len(self.added)} word{'s' * (len(self.added) != 1)} added")
+        if not parts:
+            parts.append("same words, but it looks different (pictures, drawings or layout)"
+                         if self.looks_different else "no changes")
+        return f"{label}: {', '.join(parts)}"
+
+
+def _words(page: pymupdf.Page) -> list[tuple[str, pymupdf.Rect]]:
+    return [(w[4], pymupdf.Rect(w[:4])) for w in page.get_text("words", sort=True)]
+
+
+def _looks_different(old: pymupdf.Page, new: pymupdf.Page, dpi: int) -> bool:
+    if abs(old.rect.width - new.rect.width) > 1 or abs(old.rect.height - new.rect.height) > 1:
+        return True
+    a = old.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
+    b = new.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
+    if (a.width, a.height) != (b.width, b.height):
+        return True
+    if a.samples == b.samples:
+        return False
+    changed = sum(1 for x, y in zip(a.samples, b.samples) if abs(x - y) > 40)
+    return changed > CHANGED_PIXELS * len(a.samples)
+
+
+def compare_pages(old: pymupdf.Page, new: pymupdf.Page, dpi: int = 50) -> PageDiff:
+    """Word-level differences between two pages (rotation already removed)."""
+    diff = PageDiff(old.number, new.number)
+    old_words, new_words = _words(old), _words(new)
+    matcher = difflib.SequenceMatcher(None, [w for w, _ in old_words],
+                                      [w for w, _ in new_words], autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "equal":
+            diff.removed += [box for _, box in old_words[i1:i2]]
+            diff.added += [box for _, box in new_words[j1:j2]]
+    diff.looks_different = _looks_different(old, new, dpi)
+    return diff
+
+
+def _place(report: pymupdf.Page, area: pymupdf.Rect, doc: pymupdf.Document, index: int,
+           boxes: list[pymupdf.Rect], color: tuple[float, float, float], title: str) -> None:
+    """Draw page `index` of `doc` into `area` of the report, frame it, mark `boxes`."""
+    report.insert_text((area.x0, area.y0 - 10), title, fontsize=10, color=(0.2, 0.2, 0.2))
+    page = doc[index]
+    scale = min(area.width / page.rect.width, area.height / page.rect.height)
+    width, height = page.rect.width * scale, page.rect.height * scale
+    x0 = area.x0 + (area.width - width) / 2                 # centred in its column, at the top
+    shown = pymupdf.Rect(x0, area.y0, x0 + width, area.y0 + height)
+    report.show_pdf_page(shown, doc, index)
+    report.draw_rect(shown, color=(0.6, 0.6, 0.6), width=0.5)
+    for box in boxes:
+        mark = pymupdf.Rect(shown.x0 + box.x0 * scale, shown.y0 + box.y0 * scale,
+                            shown.x0 + box.x1 * scale, shown.y0 + box.y1 * scale)
+        report.draw_rect(mark + (-1, -1, 1, 1), color=color, fill=color, width=0.8,
+                         fill_opacity=0.18)
+
+
+def _summary_pages(report: pymupdf.Document, old_name: str, new_name: str, old_count: int,
+                   new_count: int, diffs: list[PageDiff]) -> None:
+    lines = [f"Old: {old_name} ({old_count} page{'s' * (old_count != 1)})",
+             f"New: {new_name} ({new_count} page{'s' * (new_count != 1)})", ""]
+    changed = [d for d in diffs if d.differs]
+    if changed:
+        lines.append(f"{len(changed)} page{'s differ' if len(changed) != 1 else ' differs'}. "
+                     "Red: only in the old file. Green: only in the new file.")
+        lines.append("")
+        lines += [d.describe() for d in changed]
+    else:
+        lines.append("No differences: the files have the same words and look the same.")
+    per_page = 46
+    for start in range(0, len(lines), per_page):
+        page = report.new_page(width=595, height=842)
+        y = 72
+        if start == 0:
+            page.insert_text((60, y), "PDF comparison", fontsize=20)
+            y += 34
+        for line in lines[start:start + per_page]:
+            page.insert_text((60, y), line, fontsize=10.5)
+            y += 15
+
+
+@tool(name="Compare PDFs", category="Security", inputs="pdf{2}", output="pdf")
+def compare(srcs: list[Path], output: Path, *,
+            dpi: Annotated[int, Number(min=20, max=150, label="DPI",
+                                       help="Detail of the picture check that catches "
+                                            "changed images and drawings")] = 50,
+            progress: ProgressFn | None = None) -> Path:
+    """Show what changed between two PDFs: a summary, then each changed page side by side,
+    removed words in red and added words in green."""
+    progress = progress or noop_progress
+    old_path, new_path = srcs
+    with open_pdf(old_path) as old, open_pdf(new_path) as new, safe_output(output) as tmp:
+        for doc in (old, new):                 # in memory only: the inputs aren't saved
+            for page in doc:
+                if page.rotation:
+                    page.remove_rotation()     # word boxes and drawing in visible coordinates
+        pairs = max(old.page_count, new.page_count)
+        diffs: list[PageDiff] = []
+        for i in range(pairs):
+            if i >= new.page_count:
+                diffs.append(PageDiff(i, None))
+            elif i >= old.page_count:
+                diffs.append(PageDiff(None, i))
+            else:
+                diffs.append(compare_pages(old[i], new[i], dpi))
+            progress(i + 1, pairs + 1, f"Compared page {i + 1} of {pairs}")
+        with pymupdf.open() as report:
+            _summary_pages(report, Path(old_path).name, Path(new_path).name,
+                           old.page_count, new.page_count, diffs)
+            for diff in (d for d in diffs if d.differs):
+                sizes = [doc[n].rect for doc, n in ((old, diff.old), (new, diff.new))
+                         if n is not None]
+                column = pymupdf.Rect(0, 0, max(r.width for r in sizes),
+                                      max(r.height for r in sizes))
+                page = report.new_page(width=2 * column.width + REPORT_GAP + 2 * REPORT_MARGIN,
+                                       height=column.height + REPORT_HEADER + 2 * REPORT_MARGIN)
+                page.insert_text((REPORT_MARGIN, REPORT_MARGIN + 6), diff.describe(),
+                                 fontsize=12)
+                top = REPORT_MARGIN + REPORT_HEADER
+                left = pymupdf.Rect(REPORT_MARGIN, top, REPORT_MARGIN + column.width,
+                                    top + column.height)
+                right = left + (column.width + REPORT_GAP, 0, column.width + REPORT_GAP, 0)
+                if diff.old is not None:
+                    _place(page, left, old, diff.old, diff.removed, REMOVED,
+                           f"Old: {Path(old_path).name}, page {diff.old + 1}")
+                if diff.new is not None:
+                    _place(page, right, new, diff.new, diff.added, ADDED,
+                           f"New: {Path(new_path).name}, page {diff.new + 1}")
+            report.set_metadata({"title": f"Comparison of {Path(old_path).name} and "
+                                          f"{Path(new_path).name}", "creator": "PDFDesk"})
+            progress(pairs + 1, pairs + 1, "Writing the report")
+            report.save(tmp, garbage=3, deflate=True)
     return output

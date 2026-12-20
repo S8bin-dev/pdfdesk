@@ -159,7 +159,7 @@ def test_one_pdf_offers_the_one_pdf_tools(qtbot, full_page, sample_pdf):
 def test_split_parts_can_be_merged(qtbot, full_page, sample_pdf, tmp_path):
     result = run(qtbot, full_page, "split", [sample_pdf], every=2)
     assert len(result.outputs) == 2
-    assert menu_names(full_page) == ["Merge PDF"]
+    assert menu_names(full_page) == ["Merge PDF", "Compare PDFs"]     # both take two PDFs
     with qtbot.waitSignal(full_page.use_output) as blocker:
         full_page.result_bar.use_menu.actions()[0].trigger()
     assert blocker.args == ["merge", result.outputs]

@@ -69,6 +69,46 @@ def desktop_calls(monkeypatch):
     return recorder
 
 
+@pytest.fixture(autouse=True)
+def settings_dir(tmp_path_factory):
+    """For every GUI test: QSettings live in a fresh folder, never in ~/.config,
+    so tests start from defaults and never change the user's saved theme."""
+    from PySide6.QtCore import QSettings
+
+    folder = tmp_path_factory.mktemp("settings")
+    for fmt in (QSettings.Format.NativeFormat, QSettings.Format.IniFormat):
+        QSettings.setPath(fmt, QSettings.Scope.UserScope, str(folder))
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def color_schemes(monkeypatch):
+    """For every GUI test: record the colour schemes asked for instead of asking
+    Qt, so a run on the real display (QT_QPA_PLATFORM=xcb) never flips the
+    desktop's theme. (Offscreen ignores the request anyway.)"""
+    from pdfdesk.gui import theme
+
+    asked = []
+    monkeypatch.setattr(theme, "_set_color_scheme", asked.append)
+    return asked
+
+
+@pytest.fixture
+def dark_palette(qapp):
+    """The application palette made dark (as Fusion's dark scheme does) for one
+    test, then restored. Offscreen can't switch schemes, so tests switch palettes."""
+    from PySide6.QtGui import QColor, QPalette
+
+    original = QPalette(qapp.palette())
+    dark = QPalette(original)
+    for role, value in {"Window": "#323232", "Base": "#323232", "AlternateBase": "#2f2f2f",
+                        "Button": "#3c3c3c", "WindowText": "#cccccc", "Text": "#cccccc",
+                        "ButtonText": "#cccccc"}.items():
+        dark.setColor(getattr(QPalette.ColorRole, role), QColor(value))
+    yield dark
+    qapp.setPalette(original)
+
+
 class Dialogs:
     """Records the `messages` dialogs instead of opening them; answers as set."""
 

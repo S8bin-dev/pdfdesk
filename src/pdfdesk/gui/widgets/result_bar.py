@@ -19,15 +19,16 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QWidget
 
 from pdfdesk.core.registry import ToolSpec
-from pdfdesk.gui import desktop
+from pdfdesk.gui import desktop, theme
 
+# $success is filled in by theme.set_style (a light or dark variant).
 RESULT_BAR_QSS = """
 QFrame#resultBar {
     background: palette(alternate-base);
     border: 1px solid palette(mid);
     border-radius: 6px;
 }
-QLabel#resultIcon { color: #2e9d4f; font-size: 14pt; font-weight: bold; }
+QLabel#resultIcon { color: $success; font-size: 14pt; font-weight: bold; }
 QLabel#resultText { font-weight: bold; }
 """
 
@@ -49,7 +50,7 @@ class ResultBar(QFrame):
     def __init__(self, tools: Sequence[ToolSpec] = (), parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("resultBar")
-        self.setStyleSheet(RESULT_BAR_QSS)
+        theme.set_style(self, RESULT_BAR_QSS)
         self.tools = list(tools)
         self.output: Path | None = None
         self.files: list[Path] = []

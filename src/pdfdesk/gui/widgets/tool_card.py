@@ -7,22 +7,12 @@ from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from pdfdesk.core.registry import ToolSpec
-
-# One accent colour per category (readable on light and dark backgrounds).
-CATEGORY_COLORS: dict[str, str] = {
-    "Organize": "#e5484d",
-    "Optimize": "#30a46c",
-    "Convert to PDF": "#f76b15",
-    "Convert from PDF": "#0090ff",
-    "Edit": "#8e4ec6",
-    "Security": "#12a594",
-}
-DEFAULT_COLOR = "#8b8d98"
+from pdfdesk.gui import theme
 
 CARD_WIDTH = 240
 CARD_HEIGHT = 124
 
-# palette(...) colours follow the system light/dark palette.
+# palette(...) colours follow the light/dark palette (see theme.refresh_styles).
 CARD_QSS = """
 QFrame#toolCard {
     background: palette(base);
@@ -64,8 +54,9 @@ class ToolCard(QFrame):
         accent = QFrame(self)
         accent.setObjectName("cardAccent")
         accent.setFixedWidth(4)
-        color = CATEGORY_COLORS.get(spec.category, DEFAULT_COLOR)
-        accent.setStyleSheet(f"QFrame#cardAccent {{ background: {color}; border-radius: 2px; }}")
+        name = theme.CATEGORY_COLORS.get(spec.category, "neutral")
+        theme.set_style(accent, f"QFrame#cardAccent {{ background: ${name}; border-radius: 2px; }}")
+        self.accent = accent
 
         self.title = QLabel(spec.name)
         self.title.setObjectName("cardTitle")

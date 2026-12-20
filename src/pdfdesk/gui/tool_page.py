@@ -23,12 +23,11 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar, QPushB
 from pdfdesk.core.errors import OptionError, ToolCancelled
 from pdfdesk.core.registry import ToolSpec
 from pdfdesk.core.runner import ToolResult, default_output
-from pdfdesk.gui import messages
+from pdfdesk.gui import messages, theme
 from pdfdesk.gui.option_widgets import OptionForm
 from pdfdesk.gui.widgets.file_list import FileList, local_paths
 from pdfdesk.gui.widgets.output_picker import OutputPicker
 from pdfdesk.gui.widgets.result_bar import ResultBar
-from pdfdesk.gui.widgets.tool_card import CATEGORY_COLORS, DEFAULT_COLOR
 from pdfdesk.gui.worker import ToolWorker, start_worker
 
 TOOL_PAGE_QSS = """
@@ -173,9 +172,9 @@ class ToolPage(QWidget):
         if self.spec is not None and spec.id == self.spec.id:
             return
         self.spec = spec
-        color = CATEGORY_COLORS.get(spec.category, DEFAULT_COLOR)
+        color = theme.CATEGORY_COLORS.get(spec.category, "neutral")
         self.category.setText(spec.category.upper())
-        self.category.setStyleSheet(f"color: {color}; font-weight: bold; letter-spacing: 1px;")
+        theme.set_style(self.category, f"color: ${color}; font-weight: bold; letter-spacing: 1px;")
         self.title.setText(spec.name)
         self.description.setText(spec.description)
         self.inputs.setText(f"Takes {spec.inputs.describe_count()}.")

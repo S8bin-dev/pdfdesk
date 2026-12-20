@@ -28,13 +28,14 @@ from pdfdesk.core.errors import OptionError
 from pdfdesk.core.options import REQUIRED, File, Number, OptionSpec, Text
 from pdfdesk.core.pages import PageSpec
 from pdfdesk.core.registry import KINDS
+from pdfdesk.gui import theme
 
 SPIN_LIMIT = 1_000_000          # spin boxes need bounds; used when Number gives none
-ERROR_COLOR = "#e5484d"
 
-FORM_QSS = f"""
-QLabel#optionHelp {{ color: palette(placeholder-text); font-size: 9pt; }}
-QLabel#optionError {{ color: {ERROR_COLOR}; font-size: 9pt; }}
+# $error is filled in by theme.set_style (a light or dark variant).
+FORM_QSS = """
+QLabel#optionHelp { color: palette(placeholder-text); font-size: 9pt; }
+QLabel#optionError { color: $error; font-size: 9pt; }
 """
 
 
@@ -255,7 +256,7 @@ class OptionForm(QWidget):
 
     def __init__(self, options: Sequence[OptionSpec], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setStyleSheet(FORM_QSS)
+        theme.set_style(self, FORM_QSS)
         self.options = {opt.name: opt for opt in options}
         self.widgets: dict[str, OptionWidget] = {}
         self.error_labels: dict[str, QLabel] = {}

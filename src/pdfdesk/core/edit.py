@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
 
 import pymupdf
 
-from pdfdesk.core.errors import OptionError
+from pdfdesk.core.errors import InputError, OptionError
 from pdfdesk.core.files import open_pdf, safe_output
 from pdfdesk.core.options import Number, Option, Text
 from pdfdesk.core.pages import ALL, PageSpec
@@ -217,5 +218,155 @@ def crop(src: Path, output: Path, *,
             # same top-left coordinates (page.mediabox is not, when it doesn't start at 0,0).
             page.set_cropbox(absolute & page.cropbox)
             progress(i + 1, len(chosen), f"Cropped page {index + 1}")
+        doc.save(tmp, garbage=3, deflate=True)
+    return output
+
+
+# ---- fill form -------------------------------------------------------------------------------
+
+FIELD_KINDS = {"Text": "text", "CheckBox": "checkbox", "RadioButton": "radio",
+               "ComboBox": "choice", "ListBox": "choice", "Button": "button",
+               "Signature": "signature"}
+YES = {"yes", "y", "true", "on", "1", "x", "checked"}
+NO = {"no", "n", "false", "off", "0", "", "unchecked"}
+
+
+@dataclass
+class FormField:
+    """One fillable field, as `form_fields` reports it (for the GUI and for errors)."""
+    name: str
+    kind: str                       # text, checkbox, radio, choice, button, signature
+    value: str
+    options: list[str]              # choice: its options; radio: its buttons' on-states
+    read_only: bool = False
+
+
+def _choices(widget: pymupdf.Widget) -> list[str]:
+    """A choice field's values (an option can be [export value, shown text])."""
+    return [c[0] if isinstance(c, (list, tuple)) else c for c in widget.choice_values or []]
+
+
+def _collect(pages: list[pymupdf.Page]) -> dict[str, list[pymupdf.Widget]]:
+    """Field name → its widgets, in page order (a field can have several).
+    A widget only weakly refers to its page: the caller must keep `pages` alive
+    (a list of the document's pages) while it uses the widgets."""
+    fields: dict[str, list[pymupdf.Widget]] = {}
+    for page in pages:
+        for widget in page.widgets():
+            fields.setdefault(widget.field_name, []).append(widget)
+    return fields
+
+
+def _describe(name: str, widgets: list[pymupdf.Widget]) -> FormField:
+    first = widgets[0]
+    kind = FIELD_KINDS.get(first.field_type_string, "button")
+    if kind == "radio":
+        options = [w.on_state() for w in widgets if w.on_state() not in (None, False)]
+        chosen = [w.on_state() for w in widgets if w.field_value not in ("Off", False, None,
+                                                                        "", "None")]
+        value = str(chosen[0]) if chosen else ""
+    else:
+        options = _choices(first) if kind == "choice" else []
+        value = first.field_value
+        if kind == "checkbox":
+            value = "yes" if value not in ("Off", False, None, "") else "no"
+        value = "" if value is None else str(value)
+    return FormField(name, kind, value, [str(o) for o in options],
+                     bool(first.field_flags & pymupdf.PDF_FIELD_IS_READ_ONLY))
+
+
+def form_fields(path: Path) -> list[FormField]:
+    """The PDF's fillable fields, in page order (empty if it has no form)."""
+    with open_pdf(path) as doc:
+        pages = list(doc)
+        return [_describe(name, widgets) for name, widgets in _collect(pages).items()]
+
+
+def parse_values(text: str) -> dict[str, str]:
+    """ "Name = Jane Doe\\nAgree = yes" → {"Name": "Jane Doe", "Agree": "yes"}.
+    Only the first "=" splits; a literal \\n in a value is a line break."""
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if "=" not in line:
+            raise OptionError(f"'{line.strip()}' has no '='.", option="values",
+                              hint="Write one field per line: Field name = value")
+        name, value = line.split("=", 1)
+        if not name.strip():
+            raise OptionError(f"'{line.strip()}' has no field name.", option="values")
+        values[name.strip()] = value.strip().replace("\\n", "\n")
+    return values
+
+
+def _fill(name: str, widgets: list[pymupdf.Widget], value: str) -> None:
+    field = _describe(name, widgets)
+    if field.read_only:
+        raise OptionError(f"'{name}' is read-only.", option="values")
+    if field.kind in ("button", "signature"):
+        raise OptionError(f"'{name}' is a {field.kind} field; it can't be filled with a value.",
+                          option="values")
+    if field.kind == "checkbox":
+        if value.lower() not in YES | NO:
+            raise OptionError(f"'{name}' is a checkbox: use yes or no, not '{value}'.",
+                              option="values")
+        for widget in widgets:
+            widget.field_value = value.lower() in YES
+            widget.update()
+        return
+    if field.kind == "radio":
+        match = [o for o in field.options if o.lower() == value.lower()]
+        if not match:
+            raise OptionError(f"'{name}' has no choice '{value}'.", option="values",
+                              hint=f"Choose one of: {', '.join(field.options)}")
+        for widget in widgets:
+            if widget.on_state() == match[0]:
+                widget.field_value = True        # PyMuPDF turns the others in the group off
+                widget.update()
+        return
+    if field.kind == "choice":
+        editable = widgets[0].field_flags & pymupdf.PDF_CH_FIELD_IS_EDIT
+        match = [o for o in field.options if o.lower() == value.lower()]
+        if not match and not editable:
+            raise OptionError(f"'{name}' has no option '{value}'.", option="values",
+                              hint=f"Choose one of: {', '.join(field.options)}")
+        value = match[0] if match else value
+    for widget in widgets:                       # text, or a choice
+        widget.field_value = value
+        widget.update()
+
+
+@tool(name="Fill PDF Form", category="Edit", inputs="pdf", output="pdf")
+def fill_form(src: Path, output: Path, *,
+              values: Annotated[str, Text(multiline=True,
+                                          placeholder="Full name = Jane Doe\nAgree = yes",
+                                          help="One field per line: Field name = value")],
+              flatten: Annotated[bool, Option(help="Make the answers part of the page "
+                                                   "(no longer editable)")] = False,
+              progress: ProgressFn | None = None) -> Path:
+    """Fill in a PDF form's fields: text, checkboxes, lists and radio buttons."""
+    progress = progress or noop_progress
+    wanted = parse_values(values)
+    if not wanted:
+        raise OptionError("Enter at least one field and its value.", option="values")
+    with open_pdf(src) as doc, safe_output(output) as tmp:
+        pages = list(doc)                         # alive while the widgets are used
+        fields = _collect(pages)
+        if not fields:
+            raise InputError(f"{Path(src).name} has no form fields to fill.",
+                             hint="Use Edit PDF to add text to a page instead.")
+        by_lower = {name.lower(): name for name in fields}
+        for i, (name, value) in enumerate(wanted.items()):
+            real = name if name in fields else by_lower.get(name.lower())
+            if real is None:
+                names = list(fields)
+                listed = ", ".join(names[:12]) + (", …" if len(names) > 12 else "")
+                raise OptionError(f"The form has no field '{name}'.", option="values",
+                                  hint=f"Its fields: {listed}")
+            _fill(real, fields[real], value)
+            progress(i + 1, len(wanted) + 1, f"Filled {real}")
+        if flatten:
+            doc.bake(annots=False, widgets=True)  # fields become plain page content
+        progress(len(wanted) + 1, len(wanted) + 1, "Saving")
         doc.save(tmp, garbage=3, deflate=True)
     return output

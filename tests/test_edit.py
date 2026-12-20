@@ -8,8 +8,9 @@ import pymupdf
 import pytest
 
 from pdfdesk import cli
-from pdfdesk.core.edit import MM, add_page_numbers, crop, rotate, watermark
-from pdfdesk.core.errors import OptionError, ToolCancelled
+from pdfdesk.core.edit import (MM, add_page_numbers, crop, fill_form, form_fields, rotate,
+                               watermark)
+from pdfdesk.core.errors import InputError, OptionError, ToolCancelled
 from pdfdesk.core.pages import PageSpec
 from pdfdesk.core.registry import get_tool
 from pdfdesk.core.runner import run_tool
@@ -333,3 +334,146 @@ def test_crop_too_much(sample_pdf, tmp_path):
 def test_crop_from_the_cli(sample_pdf):
     assert cli.main(["crop", str(sample_pdf), "--auto"]) == 0
     assert page_size_mm(sample_pdf.with_name("sample-crop.pdf"))[0] < 40
+
+
+# ---- fill form -------------------------------------------------------------------------------
+
+def _widget(page, kind, name, rect, **attrs):
+    widget = pymupdf.Widget()
+    widget.field_type, widget.field_name, widget.rect = kind, name, pymupdf.Rect(rect)
+    for key, value in attrs.items():
+        setattr(widget, key, value)
+    page.add_widget(widget)
+
+
+@pytest.fixture
+def form_pdf(tmp_path):
+    """Page 1: Full name (text), Agree (checkbox), Country (list), Size (radio: small /
+    large, like real forms name them), Ref (read-only). Page 2: Full name again."""
+    path = tmp_path / "form.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        _widget(page, pymupdf.PDF_WIDGET_TYPE_TEXT, "Full name", (72, 72, 300, 92))
+        _widget(page, pymupdf.PDF_WIDGET_TYPE_CHECKBOX, "Agree", (72, 110, 90, 128))
+        _widget(page, pymupdf.PDF_WIDGET_TYPE_COMBOBOX, "Country", (72, 140, 300, 160),
+                choice_values=["Nepal", "USA", "France"])
+        for x in (72, 100):
+            _widget(page, pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON, "Size", (x, 180, x + 18, 198),
+                    field_value=False)
+        _widget(page, pymupdf.PDF_WIDGET_TYPE_TEXT, "Ref", (72, 220, 300, 240),
+                field_value="A-1", field_flags=pymupdf.PDF_FIELD_IS_READ_ONLY)
+        radios = [w.xref for w in page.widgets() if w.field_type_string == "RadioButton"]
+        for xref, state in zip(radios, ["small", "large"]):        # PyMuPDF says True/False
+            ap = doc.xref_get_key(xref, "AP/N")[1]
+            off = ap.split("/Off ")[1].split(" R")[0]
+            on = ap.split("/False ")[1].split(" R")[0]
+            doc.xref_set_key(xref, "AP/N", f"<</Off {off} R/{state} {on} R>>")
+            doc.xref_set_key(xref, "AS", "/Off")
+        # (after the renaming: a new page retires the `page` object)
+        _widget(doc.new_page(), pymupdf.PDF_WIDGET_TYPE_TEXT, "Full name", (72, 72, 300, 92))
+        doc.save(path)
+    return path
+
+
+def fields_by_name(path):
+    return {f.name: f for f in form_fields(path)}
+
+
+def test_fill_form_is_registered():
+    spec = get_tool("fill-form")
+    assert (spec.name, spec.category) == ("Fill PDF Form", "Edit")
+    assert [(o.name, o.required) for o in spec.options] == [("values", True),
+                                                            ("flatten", False)]
+
+
+def test_form_fields(form_pdf):
+    fields = fields_by_name(form_pdf)
+    assert list(fields) == ["Full name", "Agree", "Country", "Size", "Ref"]
+    assert [fields[n].kind for n in fields] == ["text", "checkbox", "choice", "radio", "text"]
+    assert fields["Country"].options == ["Nepal", "USA", "France"]
+    assert fields["Size"].options == ["small", "large"] and fields["Size"].value == ""
+    assert fields["Agree"].value == "no"
+    assert fields["Ref"].read_only and fields["Ref"].value == "A-1"
+
+
+def test_fill_every_kind(form_pdf, tmp_path, progress_log):
+    out = fill_form(form_pdf, tmp_path / "out.pdf", progress=progress_log, values=(
+        "Full name = Jane Doe\nAgree = yes\nCountry = usa\nSize = Large"))
+    progress_log.assert_sane()
+    fields = fields_by_name(out)
+    assert fields["Full name"].value == "Jane Doe"
+    assert fields["Agree"].value == "yes"
+    assert fields["Country"].value == "USA"                  # matched in any case
+    assert fields["Size"].value == "large"
+    with pymupdf.open(out) as doc:                           # both copies of the field
+        assert [w.field_value for w in doc[1].widgets()] == ["Jane Doe"]
+    assert fields_by_name(form_pdf)["Full name"].value == ""  # the input is untouched
+
+
+def test_fill_radio_switches_the_choice(form_pdf, tmp_path):
+    first = fill_form(form_pdf, tmp_path / "a.pdf", values="Size = large")
+    out = fill_form(first, tmp_path / "b.pdf", values="size = small")   # names: any case too
+    with pymupdf.open(out) as doc:
+        states = {w.on_state(): w.field_value for w in doc[0].widgets()
+                  if w.field_type_string == "RadioButton"}
+    assert states == {"small": "small", "large": "Off"}
+
+
+def test_fill_untick_and_line_breaks(form_pdf, tmp_path):
+    ticked = fill_form(form_pdf, tmp_path / "a.pdf", values="Agree = yes")
+    out = fill_form(ticked, tmp_path / "b.pdf", values="Agree = no\nFull name = A = B\\nC")
+    fields = fields_by_name(out)
+    assert fields["Agree"].value == "no"
+    assert fields["Full name"].value == "A = B\nC"           # only the first '=' splits
+
+
+def test_fill_and_flatten(form_pdf, tmp_path):
+    out = fill_form(form_pdf, tmp_path / "out.pdf", values="Full name = Jane Doe",
+                    flatten=True)
+    assert form_fields(out) == []
+    assert page_texts(out)[0].count("Jane Doe") == 1 and "A-1" in page_texts(out)[0]
+
+
+@pytest.mark.parametrize("values, message", [
+    ("", "Enter at least one field"),
+    ("Full name Jane", "has no '='"),
+    (" = Jane", "has no field name"),
+    ("Nickname = JD", "The form has no field 'Nickname'"),
+    ("Agree = maybe", "is a checkbox: use yes or no"),
+    ("Country = Mars", "has no option 'Mars'"),
+    ("Size = medium", "has no choice 'medium'"),
+    ("Ref = B-2", "'Ref' is read-only"),
+])
+def test_fill_form_bad_values(form_pdf, tmp_path, values, message):
+    with pytest.raises(OptionError, match=message) as err:
+        fill_form(form_pdf, tmp_path / "out.pdf", values=values)
+    assert err.value.option == "values"
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_fill_form_hints_list_the_choices(form_pdf, tmp_path):
+    with pytest.raises(OptionError) as err:
+        fill_form(form_pdf, tmp_path / "out.pdf", values="Nickname = JD")
+    assert err.value.hint == "Its fields: Full name, Agree, Country, Size, Ref"
+    with pytest.raises(OptionError) as err:
+        fill_form(form_pdf, tmp_path / "out.pdf", values="Size = medium")
+    assert err.value.hint == "Choose one of: small, large"
+
+
+def test_fill_form_without_fields(sample_pdf, tmp_path):
+    with pytest.raises(InputError, match="has no form fields"):
+        fill_form(sample_pdf, tmp_path / "out.pdf", values="Name = x")
+
+
+def test_fill_form_cancelled_leaves_no_output(form_pdf, tmp_path, cancel_after):
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        fill_form(form_pdf, tmp_path / "out.pdf", values="Agree = yes\nSize = small",
+                  progress=cancel_after(1))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_fill_form_from_the_cli(form_pdf):
+    assert cli.main(["fill-form", str(form_pdf), "--values", "Full name = CLI user",
+                     "--flatten"]) == 0
+    assert "CLI user" in page_texts(form_pdf.with_name("form-fill-form.pdf"))[0]

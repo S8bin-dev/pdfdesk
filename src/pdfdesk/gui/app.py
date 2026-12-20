@@ -10,12 +10,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import QEvent
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QIcon
 from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QStackedWidget, QWidget
 
 from pdfdesk.core.registry import ToolSpec, all_tools, load_tools
 from pdfdesk.gui import theme
 from pdfdesk.gui.home import HomePage
+from pdfdesk.gui.resources import icon_path
 from pdfdesk.gui.style import PdfDeskStyle
 from pdfdesk.gui.tool_page import ToolPage
 
@@ -114,11 +115,17 @@ def build_main_window(tools: Sequence[ToolSpec] | None = None) -> MainWindow:
     return MainWindow(tools)
 
 
+def app_icon() -> QIcon:
+    """The PDFDesk icon (gui/resources/pdfdesk.svg)."""
+    return QIcon(str(icon_path()))
+
+
 def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv if argv is None else argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     app.setDesktopFileName("pdfdesk")        # matches the Phase 8 pdfdesk.desktop launcher
+    app.setWindowIcon(app_icon())            # every window; the launcher uses Icon=pdfdesk
     app.setStyle(PdfDeskStyle())             # Fusion with our own clear-button icon
     theme.apply_theme(theme.load_theme())    # before the window exists: no restyle needed
     window = build_main_window()

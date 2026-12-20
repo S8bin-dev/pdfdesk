@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- PDFDesk app icon: a page with a folded corner resting on a desk.
+     Hand-written (no generated or binary art); red is the app's own
+     Organize accent (#ce2c31, gui/theme.py). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>PDFDesk</title>
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#ce2c31"/>
+  <!-- the page, top-right corner cut off for the fold -->
+  <path d="M34 18 H78 L96 36 V96 H34 Z" fill="#ffffff"/>
+  <!-- the fold -->
+  <path d="M78 18 V36 H96 Z" fill="#f2b8ba"/>
+  <!-- lines of text -->
+  <rect x="44" y="46" width="42" height="6" rx="3" fill="#ce2c31"/>
+  <rect x="44" y="60" width="42" height="5" rx="2.5" fill="#c4c7cc"/>
+  <rect x="44" y="71" width="34" height="5" rx="2.5" fill="#c4c7cc"/>
+  <rect x="44" y="82" width="38" height="5" rx="2.5" fill="#c4c7cc"/>
+  <!-- the desk -->
+  <rect x="20" y="96" width="88" height="10" rx="5" fill="#3a1416"/>
+</svg>

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from pathlib import Path
 from typing import Annotated
 
 import pikepdf
+import pymupdf
 
 from pdfdesk.core.errors import InputError, OptionError, PasswordRequired
-from pdfdesk.core.files import safe_output
+from pdfdesk.core.files import open_pdf, safe_output
 from pdfdesk.core.options import Option, Text
+from pdfdesk.core.pages import ALL, PageSpec
 from pdfdesk.core.progress import ProgressFn, noop_progress
 from pdfdesk.core.registry import tool
 
@@ -76,4 +79,119 @@ def unlock(src: Path, output: Path, *,
             raise InputError(f"{name} isn't protected; there is nothing to unlock.")
         pdf.save(tmp)                       # saved without encryption
         progress(1, 1, "Unlocked")
+    return output
+
+
+# ---- redact ---------------------------------------------------------------------------
+
+MM = 72 / 25.4
+_AREA = re.compile(r"^\s*([^:]+):\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,\s*([-\d.]+)\s*$")
+
+
+def parse_areas(text: str, page_count: int) -> dict[int, list[pymupdf.Rect]]:
+    """ "1: 10,20,80,30; 2-3: 0,0,50,10" → {0: [Rect in mm], 1: [...], 2: [...]}.
+
+    Pages use the page syntax ("all", "2-3", …); x0,y0,x1,y1 are millimetres from the
+    top-left of the page as the reader sees it. Items are separated by ";" or new lines.
+    """
+    areas: dict[int, list[pymupdf.Rect]] = {}
+    for item in re.split(r"[;\n]", text):
+        if not item.strip():
+            continue
+        match = _AREA.match(item)
+        if not match:
+            raise OptionError(f"Can't read the area '{item.strip()}'.", option="areas",
+                              hint="Write page: x0,y0,x1,y1 in mm, e.g. 1: 20,30,120,45")
+        try:
+            pages = PageSpec.parse(match[1]).resolve(page_count)
+        except OptionError as exc:
+            raise OptionError(exc.message, option="areas", hint=exc.hint) from None
+        x0, y0, x1, y1 = (float(v) for v in match.groups()[1:])
+        rect = pymupdf.Rect(x0, y0, x1, y1).normalize()
+        if rect.is_empty:
+            raise OptionError(f"The area '{item.strip()}' has no size.", option="areas")
+        for index in pages:
+            areas.setdefault(index, []).append(rect)
+    return areas
+
+
+def _search_hits(page: pymupdf.Page, phrases: list[str], patterns: list[re.Pattern]
+                 ) -> list[pymupdf.Rect]:
+    """Rectangles (PDF coordinates) of every phrase or pattern match on the page."""
+    hits: list[pymupdf.Rect] = []
+    for phrase in phrases:
+        hits.extend(page.search_for(phrase))            # case-insensitive, across lines
+    if patterns:
+        for block in page.get_text("dict")["blocks"]:
+            for line in block.get("lines", []):
+                text = "".join(span["text"] for span in line["spans"])
+                for pattern in patterns:
+                    for match in pattern.finditer(text):
+                        if match.group(0).strip():
+                            hits.extend(page.search_for(match.group(0), clip=line["bbox"]))
+    return hits
+
+
+@tool(name="Redact PDF", category="Security", inputs="pdf", output="pdf")
+def redact(src: Path, output: Path, *,
+           search: Annotated[str, Text(
+               multiline=True, placeholder="John Smith\n555-0100",
+               help="Words or phrases to black out, one per line (any letter case)")] = "",
+           regex: Annotated[bool, Option(
+               label="Lines are patterns",
+               help="Treat each line as a regular expression, e.g. \\d{3}-\\d{2}-\\d{4}")
+                            ] = False,
+           areas: Annotated[str, Text(
+               multiline=True, placeholder="1: 20,30,120,45",
+               help="Boxes to black out: page: x0,y0,x1,y1 in mm from the top-left")] = "",
+           pages: Annotated[PageSpec, Option(help="Pages to search, e.g. 1-3")] = ALL,
+           remove_metadata: Annotated[bool, Option(
+               help="Also clear the title, author and other document details")] = True,
+           progress: ProgressFn | None = None) -> Path:
+    """Permanently remove text and pictures under black boxes (true redaction)."""
+    progress = progress or noop_progress
+    lines = [line.strip() for line in search.splitlines() if line.strip()]
+    if not lines and not areas.strip():
+        raise OptionError("Enter something to redact: words to find, or areas.",
+                          option="search")
+    patterns: list[re.Pattern] = []
+    if regex:
+        for line in lines:
+            try:
+                patterns.append(re.compile(line))
+            except re.error as exc:
+                raise OptionError(f"'{line}' isn't a valid pattern: {exc}.",
+                                  option="search") from None
+    phrases = [] if regex else lines
+    with open_pdf(src) as doc, safe_output(output) as tmp:
+        area_map = parse_areas(areas, doc.page_count) if areas.strip() else {}
+        try:
+            searched = set(pages.resolve(doc.page_count))
+        except OptionError as exc:
+            raise OptionError(exc.message, option="pages", hint=exc.hint) from None
+        indexes = sorted(searched | set(area_map))
+        marks = 0
+        for i, index in enumerate(indexes):
+            page = doc[index]
+            rects = _search_hits(page, phrases, patterns) if index in searched else []
+            rects += [(r * MM) * page.derotation_matrix for r in area_map.get(index, [])]
+            for rect in rects:
+                page.add_redact_annot(rect, fill=(0, 0, 0))
+            if rects:
+                # Removes the text under the boxes from the content stream, blanks
+                # image pixels and drops vector art the boxes touch.
+                page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                                      graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,
+                                      text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+                marks += len(rects)
+            progress(i + 1, len(indexes), f"Page {index + 1}: {len(rects)} redacted")
+        if marks == 0:
+            raise InputError("Nothing to redact: none of the words were found.",
+                             hint="Check the spelling, or that the pages have real text "
+                                  "(run OCR PDF on scans first).")
+        if remove_metadata:
+            doc.set_metadata({})
+            doc.del_xml_metadata()
+        # garbage=4 drops objects nothing refers to any more (old content streams).
+        doc.save(tmp, garbage=4, deflate=True, clean=True)
     return output

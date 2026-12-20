@@ -90,10 +90,12 @@ class FileSpec:
         return KINDS[self.kind]
 
     def describe_count(self) -> str:
-        """For error messages: "1 PDF file", "at least 2 PDF files", "1 to 3 image files"."""
+        """For error messages: "1 PDF file", "at least 2 PDF files", "1 or more image files"."""
         noun = "PDF" if self.kind == "pdf" else self.kind
         if self.max == self.min:
             count = str(self.min)
+        elif self.max is None and self.min == 1:
+            count = "1 or more"
         elif self.max is None:
             count = f"at least {self.min}"
         else:

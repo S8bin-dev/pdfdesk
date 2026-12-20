@@ -49,6 +49,8 @@ def test_filespec_multiple_and_extensions():
 @pytest.mark.parametrize("text, expected", [
     ("pdf", "1 PDF file"),
     ("pdf{2,}", "at least 2 PDF files"),
+    ("image+", "1 or more image files"),
+    ("pdf{2}", "2 PDF files"),
     ("image{1,3}", "1 to 3 image files"),
 ])
 def test_filespec_describe_count(text, expected):

@@ -117,7 +117,7 @@ def parse_areas(text: str, page_count: int) -> dict[int, list[pymupdf.Rect]]:
     return areas
 
 
-def _search_hits(page: pymupdf.Page, phrases: list[str], patterns: list[re.Pattern]
+def search_hits(page: pymupdf.Page, phrases: list[str], patterns: list[re.Pattern]
                  ) -> list[pymupdf.Rect]:
     """Rectangles (PDF coordinates) of every phrase or pattern match on the page."""
     hits: list[pymupdf.Rect] = []
@@ -175,7 +175,7 @@ def redact(src: Path, output: Path, *,
         marks = 0
         for i, index in enumerate(indexes):
             page = doc[index]
-            rects = _search_hits(page, phrases, patterns) if index in searched else []
+            rects = search_hits(page, phrases, patterns) if index in searched else []
             rects += [(r * MM) * page.derotation_matrix for r in area_map.get(index, [])]
             for rect in rects:
                 page.add_redact_annot(rect, fill=(0, 0, 0))

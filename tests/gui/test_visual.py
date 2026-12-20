@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pymupdf
 import pytest
-from PySide6.QtCore import QPointF
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QImage
 
 from pdfdesk.core.edit import fill_form, form_fields
@@ -242,3 +242,94 @@ def test_sign_editor_typed_name(page, signatures):
     image = QImage(str(path))
     assert ink_pixels(image) > 50 and image.width() > 2 * image.height()
     assert "Using your signature" in editor.saved.text()
+
+
+# ---- page preview + redact -------------------------------------------------------------------
+
+def drag(view, top_left_mm, bottom_right_mm, qtbot=None):
+    """Drag on the preview from one point to another (mm), as the mouse would."""
+    canvas = view.canvas
+    start = canvas.to_px(QPointF(*top_left_mm)).toPoint()
+    end = canvas.to_px(QPointF(*bottom_right_mm)).toPoint()
+    if qtbot is not None:
+        qtbot.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+        qtbot.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+    else:
+        canvas.finish(QPointF(start), QPointF(end))
+
+
+def test_page_view_maps_pixels_and_millimetres(page, sample_pdf):
+    view = open_tool(page, "redact", [sample_pdf]).view
+    assert view.page_count == 3 and view.position.text() == "Page 1 of 3"
+    width_mm, height_mm = view.page_size_mm()
+    assert (round(width_mm), round(height_mm)) == (210, 297)
+    corner = view.canvas.to_px(QPointF(210, 297)) - view.canvas.to_px(QPointF(0, 0))
+    assert abs(corner.x() - view.canvas.pixmap.width()) < 1
+    back = view.canvas.to_mm(view.canvas.to_px(QPointF(33.3, 44.4)))
+    assert abs(back.x() - 33.3) < 0.01 and abs(back.y() - 44.4) < 0.01
+
+
+def areas_of(page):
+    """[(page number, [x0, y0, x1, y1])] from the areas option."""
+    lines = (option(page, "areas") or "").splitlines()
+    return [(int(n), [float(v) for v in box.split(",")])
+            for n, box in (line.split(":") for line in lines)]
+
+
+def close_to(numbers, expected, tolerance=0.5):          # a screen pixel is ~0.4 mm
+    return all(abs(a - b) <= tolerance for a, b in zip(numbers, expected))
+
+
+def test_redact_editor_drag_adds_an_area(qtbot, page, sample_pdf):
+    editor = open_tool(page, "redact", [sample_pdf])
+    drag(editor.view, (10, 20), (60, 40), qtbot)
+    [(number, box)] = areas_of(page)
+    assert number == 1 and close_to(box, [10, 20, 60, 40])
+    editor.view.next_button.click()
+    drag(editor.view, (60, 40), (10, 20))                 # any direction
+    assert [n for n, _ in areas_of(page)] == [1, 2]
+    assert close_to(areas_of(page)[1][1], [10, 20, 60, 40])
+    assert [o.page for o in editor.view.canvas.overlays] == [1]   # only this page's boxes
+    editor.undo_button.click()
+    assert [n for n, _ in areas_of(page)] == [1]
+    editor.clear_button.click()
+    assert option(page, "areas") is None and not editor.undo_button.isEnabled()
+
+
+def test_redact_editor_a_click_is_not_a_box(qtbot, page, sample_pdf):
+    editor = open_tool(page, "redact", [sample_pdf])
+    drag(editor.view, (10, 20), (10.2, 20.2), qtbot)
+    assert option(page, "areas") is None
+
+
+def test_redact_editor_shows_typed_areas_and_search_hits(page, sample_pdf):
+    editor = open_tool(page, "redact", [sample_pdf])
+    page.form.widgets["areas"].set_raw_value("1: 5,5,50,15")
+    page.form.widgets["search"].set_raw_value("Page")
+    overlays = editor.view.canvas.overlays
+    assert [(o.filled, o.color.name()) for o in overlays] == [(True, "#000000"),
+                                                             (False, "#e5484d")]
+    assert editor.hits_on_page == 1
+    page.form.widgets["regex"].set_raw_value(True)
+    page.form.widgets["search"].set_raw_value("(unclosed")  # half-typed pattern: no crash
+    assert len(editor.view.canvas.overlays) == 1
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_redact_a_box_drawn_on_the_preview(page, sample_pdf, tmp_path, rotation):
+    from pdfdesk.core.edit import rotate
+    from pdfdesk.core.security import redact
+    src = rotate(sample_pdf, tmp_path / "turned.pdf", angle=rotation) if rotation else sample_pdf
+    editor = open_tool(page, "redact", [src])
+    with pymupdf.open(src) as doc:
+        seen = doc[0].search_for("Page")[0] * doc[0].rotation_matrix
+    mm = [v / (72 / 25.4) for v in seen]
+    drag(editor.view, (mm[0] - 1, mm[1] - 1), (mm[2] + 1, mm[3] + 1))
+    out = redact(src, tmp_path / "out.pdf", areas=option(page, "areas"))
+    assert "Page" not in page_texts(out)[0] and "1" in page_texts(out)[0]
+    assert page_texts(out)[1] == "Page 2"
+
+
+def test_redact_editor_with_a_locked_file(page, make_pdf):
+    editor = open_tool(page, "redact", [make_pdf("locked.pdf", password="pw")])
+    assert editor.view.canvas.isHidden() and "locked" in editor.view.message.text()

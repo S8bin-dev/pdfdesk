@@ -169,7 +169,8 @@ Chain tools into saved recipes (e.g. "Scan → OCR → Compress → Protect"), b
   - [x] 3a: main window, home grid (category chips + search), placeholder tool page, `pdfdesk-gui` / `python -m pdfdesk.gui`, pytest-qt (329 tests pass)
   - [x] 3b: generic tool page (files with drag-and-drop, options form, output, Run); all 6 tools run from the GUI (411 tests pass)
   - [x] 3c: tools run in a worker process with progress bar and Cancel; "Stop?" on Back/close; result bar with Open, Show in folder, Use in (461 tests pass)
-  - [ ] 3d: light/dark theme · [ ] 3e: polish
+  - [x] 3d: System/Light/Dark in a ☰ menu, saved, switched live; light/dark colour pairs at ≥ 4.5:1 contrast (494 tests pass)
+  - [ ] 3e: polish (noted: the line edits' clear button shows a broom icon in dark mode)
 - [ ] Phase 4: `/newtool` skill + 7 tools
 - [ ] Phase 5: Conversions + OCR
 - [ ] Phase 6: Visual tools

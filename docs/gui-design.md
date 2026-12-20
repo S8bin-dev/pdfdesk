@@ -1,6 +1,6 @@
 # GUI design: Phase 3 (PySide6)
 
-> Status: **approved 2026-12-20**; 3a, 3b and 3c built the same day (3c changed the worker from a thread to a process, G16). Source of truth for how the GUI in `src/pdfdesk/gui/` is put together. Change this file when the design changes.
+> Status: **approved 2026-12-20**; 3a–3d built the same day (3c changed the worker from a thread to a process, G16). Source of truth for how the GUI in `src/pdfdesk/gui/` is put together. Change this file when the design changes.
 
 ## Context
 Phase 2 left 6 registered tools and a CLI generated from the registry. The GUI is generated from the same registry (`core/registry.py`), so a new tool never needs its own GUI code. Dependencies point one way only: `gui/` → `core/`. Tools run only through `runner.run_tool`, the same path the CLI uses.
@@ -12,7 +12,7 @@ Phase 2 left 6 registered tools and a CLI generated from the registry. The GUI i
 | **3a** ✓ | Window, home grid, filter and search, placeholder page, launchers, pytest-qt | `app.py`, `home.py`, `widgets/tool_card.py`, `widgets/flow_layout.py`, `tool_page.py` (placeholder) |
 | **3b** ✓ | Generic tool page | `option_widgets.py`, `widgets/file_list.py`, `widgets/output_picker.py`, `messages.py`, `tool_page.py`. Run works, synchronously with a busy cursor |
 | **3c** ✓ | Worker + result bar | `worker.py` (a QThread relaying a child process), `core/process.py`, `desktop.py`, `widgets/result_bar.py`. Progress bar, Cancel, "Stop?" on leaving, result bar with Open / Show in folder / Use in |
-| 3d | Theme | System/Light/Dark switch saved with `QSettings`, applied via `QStyleHints.setColorScheme` on the Fusion style |
+| **3d** ✓ | Theme | `theme.py`, `widgets/menu_button.py`. System/Light/Dark in a ☰ menu, saved with `QSettings`, applied via `QStyleHints.setColorScheme` on the Fusion style; stylesheets re-applied on every palette change |
 | 3e | Polish + screenshot debugging | Done when all Phase 2 tools work from the GUI with drag-and-drop |
 
 ## 3a: what exists
@@ -82,12 +82,30 @@ Running a tool: Run → (`confirm_overwrite` if the output exists) → `ToolWork
 - **A spawn child re-imports `__main__`.** An unguarded script (ours, or a throwaway experiment) starts the whole program again in every child.
 - **`QPushButton.setMenu`** gives "Use in ▾" the same size as its neighbours; a `QToolButton` with InstantPopup drew its arrow over the text.
 
+## 3d: light/dark theme
+
+| File | Contents |
+|---|---|
+| `gui/theme.py` | `THEMES` ("system", "light", "dark"). `load_theme()` / `save_theme()`: `QSettings("PDFDesk", "PDFDesk")`, key `appearance/theme`, anything unknown → "system". `apply_theme(name)` → `_set_color_scheme` → `QStyleHints.setColorScheme` (Unknown = follow the desktop). `COLORS`: name → (light, dark) variants; `CATEGORY_COLORS`: category → colour name ("neutral" if missing). `is_dark()` (window lightness < 128), `color()`, `category_color()`, `fill(qss)` (`$name` → the current variant, via `string.Template`). `set_style(widget, qss)` keeps the template in a dynamic property; `refresh_styles(root)` re-fills templates and re-sets every other stylesheet under `root` |
+| `gui/widgets/menu_button.py` | `MenuButton`: a "☰" `QToolButton` (text, so it takes the palette's text colour), InstantPopup, menu indicator hidden |
+| `gui/app.py` | `main_menu` with Theme ▸ System / Light / Dark (an exclusive `QActionGroup`, `theme_actions`), shared by `home.menu_button` and `tool_page.menu_button`. `set_theme(name)`: save, apply, check. `changeEvent(PaletteChange)` → `refresh_styles(self)`. `main()` applies the saved theme before building the window |
+
+Fixed colours: cards' accent bar, the tool page's category label, inline option errors (`$error`), the result bar's ✓ (`$success`). Each pair is Radix "step 11" (light ones for green, orange, blue and teal darkened a little); every variant is ≥ 4.5:1 on Fusion's window, base and alternate base in its scheme.
+
+### Lessons from building 3d
+- **Stylesheets don't follow the palette.** `palette(base)` in a stylesheet is resolved when it's set; after a scheme switch, the window background changed but the cards stayed dark. Setting the *same* stylesheet text again re-resolves it (as does unpolish/polish). The main window does that on `PaletteChange`: one event per real switch, also when "System" follows the desktop.
+- **`setColorScheme` depends on the platform.** On X11 under Pop!_OS GNOME it switches Fusion's whole palette (light: window `#efefef`, dark: `#323232`); on `offscreen` it does nothing. Tests therefore record the scheme asked for (`color_schemes` fixture) and switch *palettes* themselves (`light_palette` / `dark_palette`).
+- **`PaletteChange` is posted.** After `app.setPalette(...)` the window hears of it on the next event-loop turn, so tests `waitUntil` the restyle.
+- **The start palette is the desktop's.** On a dark desktop, xcb starts dark, and even `QStyleFactory.create("Fusion").standardPalette()` is dark. Tests that need a known palette set one; contrast checks use the measured colours (`LIGHT_COLORS`, `DARK_COLORS` in `tests/gui/conftest.py`).
+- **Tests must not touch real settings.** The autouse `settings_dir` fixture points `QSettings` at a fresh folder per test (`QSettings.setPath`); `~/.config/PDFDesk` is never written by tests.
+
 ## Testing
 - `.venv/bin/pytest tests/gui -v` runs headless: `tests/gui/conftest.py` sets `QT_QPA_PLATFORM=offscreen` unless it's already set. To watch the tests run on screen: `QT_QPA_PLATFORM=xcb .venv/bin/pytest tests/gui -v`.
 - Fixtures `make_tool` / `fake_tools` give unregistered `ToolSpec`s, so GUI tests don't break as real tools are added; one test per page also builds from the real registry.
 - `test_filter.py` (logic), `test_widgets.py` (card + flow layout), `test_home.py`, `test_app.py` (navigation, entry point, and a `python -m pdfdesk.gui` smoke run in a subprocess).
 - 3b: `test_option_widgets.py` (each option kind; a form for every registered tool), `test_file_list.py` (filtering, reordering, a synthetic `QDropEvent`), `test_output_picker.py`, `test_tool_page.py` (when Run is allowed; a page for every registered tool), `test_run.py` (each of the 6 tools end to end through the GUI, replace prompt, user errors and bugs). Dialogs are never opened in tests: `QFileDialog.*` and `messages.show_error` / `confirm_overwrite` are monkeypatched.
 - 3c: `test_worker.py` (progress, results, user errors, bugs as `ToolCrashed`, a dying child, cancel with no leftover files, the `quit` regression), `test_result_bar.py` (Open / Show in folder, when the bar hides, `compatible_tools`, the Use in menu), plus running/Cancel/"Stop?" tests in `test_run.py` and close/Use in tests in `test_app.py`. Fixtures in `tests/gui/conftest.py`: `dialogs` (records `show_error`, `confirm_overwrite`, `confirm_stop`), `slow_tool` (reports "Half way" until `slow_tool.release.set()`), and the autouse `desktop_calls` (no test ever opens a real app or file manager). Each GUI run starts a process, so `tests/gui` takes ~8 s.
+- 3d: `test_theme.py` (saved choice, scheme asked for, contrast of every colour pair, `fill`, `refresh_styles`, and a pixel test showing `palette(...)` stays stale until refreshed), plus menu, restyle-on-palette-change and `main()` tests in `test_app.py`. Autouse fixtures `settings_dir` and `color_schemes`. The theme tests also pass with `QT_QPA_PLATFORM=xcb`.
 - `tests/test_core_no_qt.py` imports all of `pdfdesk.core` and `pdfdesk.cli` in a fresh process and fails if PySide6 or `pdfdesk.gui` got loaded.
 - To see the layout without a display: render a widget with `QWidget.grab().save("shot.png")` under `QT_QPA_PLATFORM=offscreen` and look at the PNG.
 
@@ -97,7 +115,7 @@ Running a tool: Run → (`confirm_overwrite` if the output exists) → `ToolWork
 - **G3 Chips:** only categories that have tools.
 - **G4 Search + chip:** combined (AND), live, multi-word; matches name, description, category and id.
 - **G5 Card content:** text + category accent colour; icons wait for Phase 8.
-- **G6 Look:** Fusion + palette-based stylesheets; the light/dark switch comes in 3d.
+- **G6 Look:** Fusion + palette-based stylesheets; the light/dark switch comes in 3d (G20).
 - **G7 Launch:** `pdfdesk-gui` + `python -m pdfdesk.gui`; no `pdfdesk gui` CLI subcommand, so the CLI never loads Qt.
 - **G8 Placeholder:** `ToolPage` is the real class in minimal form, grown in 3b.
 - **G9 Tests:** pytest-qt as a dev dependency, offscreen by default.
@@ -111,3 +129,4 @@ Running a tool: Run → (`confirm_overwrite` if the output exists) → `ToolWork
 - **G17 Result:** a bar above the Run row; the form stays visible; any change hides the bar.
 - **G18 Leaving while running:** Back/Esc/Alt+Left and closing the window ask "Stop <tool>?" (default No); Yes cancels and leaves once the run has stopped. The form is locked during a run.
 - **G19 Use in:** a menu of only the tools whose input kind and count fit the output; picking one opens it with the files loaded (the same tool keeps its options).
+- **G20 Theme (3d):** System / Light / Dark in a ☰ menu at the top right of every page (it can later hold About and other settings); default System; switching is live. Our fixed colours come in light/dark pairs at ≥ 4.5:1 contrast.

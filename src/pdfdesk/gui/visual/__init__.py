@@ -21,6 +21,7 @@ from pdfdesk.gui.option_widgets import OptionForm
 VISUAL_EDITORS = {
     "organize": "pdfdesk.gui.visual.organize_editor:OrganizeEditor",
     "fill-form": "pdfdesk.gui.visual.form_editor:FormEditor",
+    "sign": "pdfdesk.gui.visual.sign_editor:SignEditor",
 }
 
 

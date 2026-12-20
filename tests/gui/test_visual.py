@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import pymupdf
 import pytest
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QImage
 
 from pdfdesk.core.edit import fill_form, form_fields
 from pdfdesk.core.organize import organize
 from pdfdesk.core.registry import all_tools, get_tool, load_tools
+from pdfdesk.core.security import sign
 from pdfdesk.gui.tool_page import ToolPage
-from pdfdesk.gui.visual import VISUAL_EDITORS
+from pdfdesk.gui.visual import VISUAL_EDITORS, sign_editor
 from pdfdesk.gui.visual.form_editor import FormEditor
 from pdfdesk.gui.visual.organize_editor import OrganizeEditor, order_text
 from tests.helpers import page_rotations, page_texts
@@ -182,3 +185,60 @@ def test_form_editor_messages(page, form_pdf, sample_pdf):
     assert editor.message.text() == "This PDF has no form fields." and not editor.inputs
     page.load_files([form_pdf])
     assert "Change the fields" in editor.message.text() and len(editor.inputs) == 3
+
+
+# ---- sign ------------------------------------------------------------------------------------
+
+@pytest.fixture
+def signatures(tmp_path, monkeypatch):
+    """Made signatures go to a test folder, not the real temp folder."""
+    folder = tmp_path / "signatures"
+    folder.mkdir()
+    monkeypatch.setattr(sign_editor, "signature_dir", lambda: folder)
+    return folder
+
+
+def draw_scribble(pad):
+    pad.add_stroke([QPointF(30 + 6 * i, 80 + (15 if i % 2 else -15)) for i in range(40)])
+    pad.add_stroke([QPointF(40, 110), QPointF(260, 105)])
+
+
+def ink_pixels(image):
+    return sum(1 for y in range(0, image.height(), 3) for x in range(0, image.width(), 3)
+               if image.pixelColor(x, y).alpha() > 128)
+
+
+def test_sign_editor_draw_and_use(page, sample_pdf, signatures, tmp_path):
+    editor = open_tool(page, "sign", [sample_pdf])
+    assert not editor.use_button.isEnabled()                  # nothing drawn yet
+    draw_scribble(editor.pad)
+    assert editor.use_button.isEnabled()
+    path = editor.use_signature()
+    assert path.parent == signatures and option(page, "signature") == str(path)
+    image = QImage(str(path))
+    assert image.hasAlphaChannel() and image.pixelColor(0, 0).alpha() == 0   # transparent
+    assert ink_pixels(image) > 50
+    assert image.width() > image.height()                     # cropped to the ink
+    assert page.run_button.isEnabled()
+    out = sign(sample_pdf, tmp_path / "out.pdf", signature=path)
+    with pymupdf.open(out) as doc:
+        assert len(doc[2].get_images()) == 1
+
+
+def test_sign_editor_clear(page, signatures):
+    editor = open_tool(page, "sign")
+    draw_scribble(editor.pad)
+    editor.pad.clear()
+    assert editor.pad.is_empty() and not editor.use_button.isEnabled()
+    assert editor.use_signature() is None and option(page, "signature") is None
+
+
+def test_sign_editor_typed_name(page, signatures):
+    editor = open_tool(page, "sign")
+    editor.tabs.setCurrentIndex(1)
+    assert not editor.use_button.isEnabled()
+    editor.name.setText("Jane Doe")
+    path = editor.use_signature()
+    image = QImage(str(path))
+    assert ink_pixels(image) > 50 and image.width() > 2 * image.height()
+    assert "Using your signature" in editor.saved.text()

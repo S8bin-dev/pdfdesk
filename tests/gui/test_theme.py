@@ -6,10 +6,11 @@ pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QColor  # noqa: E402
-from PySide6.QtWidgets import QLabel, QStyleFactory, QWidget  # noqa: E402
+from PySide6.QtWidgets import QLabel, QWidget  # noqa: E402
 
 from pdfdesk.core.registry import CATEGORIES  # noqa: E402
 from pdfdesk.gui import theme  # noqa: E402
+from tests.gui.conftest import DARK_COLORS, LIGHT_COLORS  # noqa: E402
 
 
 # ---- the saved choice ----------------------------------------------------------
@@ -67,24 +68,15 @@ def contrast(a: str, b: str) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
-def _fusion_light_backgrounds() -> list[str]:
-    palette = QStyleFactory.create("Fusion").standardPalette()
-    return [palette.window().color().name(), palette.base().color().name(),
-            palette.alternateBase().color().name()]
-
-
-# Fusion's dark scheme on X11 (measured with QT_QPA_PLATFORM=xcb, Qt 6.12):
-# window and base #323232, alternate base #2f2f2f. Offscreen can't produce it.
-DARK_BACKGROUNDS = ["#323232", "#2f2f2f"]
+BACKGROUNDS = ("Window", "Base", "AlternateBase")     # what our colours sit on
 
 
 @pytest.mark.parametrize("name", theme.COLORS)
-def test_every_colour_is_readable_on_its_background(qapp, name):
+def test_every_colour_is_readable_on_its_background(name):
     light, dark = theme.COLORS[name]
-    for background in _fusion_light_backgrounds():
-        assert contrast(light, background) >= 4.5, (name, light, background)
-    for background in DARK_BACKGROUNDS:
-        assert contrast(dark, background) >= 4.5, (name, dark, background)
+    for role in BACKGROUNDS:
+        assert contrast(light, LIGHT_COLORS[role]) >= 4.5, (name, light, role)
+        assert contrast(dark, DARK_COLORS[role]) >= 4.5, (name, dark, role)
 
 
 def test_every_category_has_its_own_colour():
@@ -103,8 +95,9 @@ def test_unknown_category_is_neutral(qapp):
     assert theme.category_color("Edit", dark=False) == theme.COLORS["edit"][0]
 
 
-def test_is_dark_follows_the_application_palette(qapp, dark_palette):
-    assert not theme.is_dark()                  # offscreen starts light
+def test_is_dark_follows_the_application_palette(qapp, light_palette, dark_palette):
+    qapp.setPalette(light_palette)
+    assert not theme.is_dark()
     qapp.setPalette(dark_palette)
     assert theme.is_dark()
 
@@ -122,7 +115,8 @@ def test_fill_rejects_an_unknown_name():
 
 # ---- restyling after a palette change ------------------------------------------
 
-def test_refresh_styles_picks_the_dark_variant(qtbot, qapp, dark_palette):
+def test_refresh_styles_picks_the_dark_variant(qtbot, qapp, light_palette, dark_palette):
+    qapp.setPalette(light_palette)
     label = QLabel("Error")
     qtbot.addWidget(label)
     theme.set_style(label, "color: $error;")
@@ -138,15 +132,17 @@ def _background_of(widget: QWidget) -> str:
     return QColor(image.pixel(image.width() // 2, image.height() // 2)).name()
 
 
-def test_palette_stylesheets_are_stale_until_refreshed(qtbot, qapp, dark_palette):
+def test_palette_stylesheets_are_stale_until_refreshed(qtbot, qapp, light_palette,
+                                                       dark_palette):
     """The reason refresh_styles exists: Qt resolves palette(...) once."""
+    qapp.setPalette(light_palette)
     parent = QWidget()
     qtbot.addWidget(parent)
     parent.resize(100, 40)
     plain = QLabel(parent)                           # a plain setStyleSheet, no $names
     plain.setStyleSheet("background: palette(base);")
     plain.resize(100, 40)
-    light_base = qapp.palette().base().color().name()
+    light_base = LIGHT_COLORS["Base"]
     assert _background_of(plain) == light_base
 
     qapp.setPalette(dark_palette)

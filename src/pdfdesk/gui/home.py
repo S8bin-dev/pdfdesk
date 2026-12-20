@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFrame, QHBoxLayou
 
 from pdfdesk.core.registry import CATEGORIES, ToolSpec
 from pdfdesk.gui.widgets.flow_layout import FlowLayout
+from pdfdesk.gui.widgets.menu_button import MenuButton
 from pdfdesk.gui.widgets.tool_card import ToolCard
 
 ALL = "All"     # the category chip that shows every category
@@ -85,9 +86,11 @@ class HomePage(QWidget):
         titles.setSpacing(2)
         titles.addWidget(title)
         titles.addWidget(subtitle)
+        self.menu_button = MenuButton()          # the main window sets its menu
         header = QHBoxLayout()
         header.addLayout(titles, 1)
         header.addWidget(self.search, 0, Qt.AlignmentFlag.AlignBottom)
+        header.addWidget(self.menu_button, 0, Qt.AlignmentFlag.AlignTop)
 
         # ---- category chips ----
         self.chip_group = QButtonGroup(self)

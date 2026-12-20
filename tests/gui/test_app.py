@@ -12,6 +12,8 @@ pytest.importorskip("pytestqt")
 from PySide6.QtCore import Qt  # noqa: E402
 
 from pdfdesk.core.registry import all_tools  # noqa: E402
+from pdfdesk.gui import app as app_module  # noqa: E402
+from pdfdesk.gui import theme  # noqa: E402
 from pdfdesk.gui.app import APP_NAME, MainWindow, build_main_window  # noqa: E402
 
 TIMEOUT = 10_000          # ms
@@ -84,6 +86,75 @@ def test_open_another_tool_after_back(qtbot, window):
     window.tool_page.back_requested.emit()
     qtbot.mouseClick(window.home.cards["rotate"], Qt.MouseButton.LeftButton)
     assert window.tool_page.title.text() == "Rotate PDF"
+
+
+# ---- the ☰ menu and the theme ------------------------------------------------
+
+def test_both_pages_have_the_menu_button(window):
+    assert window.home.menu_button.menu() is window.main_menu
+    assert window.tool_page.menu_button.menu() is window.main_menu
+
+
+def test_theme_menu_lists_the_choices_with_system_checked(window):
+    theme_menu = window.main_menu.actions()[0].menu()
+    assert theme_menu.title() == "&Theme"
+    assert [a.text() for a in theme_menu.actions()] == ["System", "Light", "Dark"]
+    assert [n for n, a in window.theme_actions.items() if a.isChecked()] == ["system"]
+
+
+def test_choosing_a_theme_saves_applies_and_checks_it(window, color_schemes):
+    window.theme_actions["dark"].trigger()
+    assert theme.load_theme() == "dark"
+    assert color_schemes == [Qt.ColorScheme.Dark]
+    assert [n for n, a in window.theme_actions.items() if a.isChecked()] == ["dark"]
+
+    window.theme_actions["system"].trigger()
+    assert theme.load_theme() == "system"
+    assert color_schemes[-1] == Qt.ColorScheme.Unknown
+
+
+def test_a_new_window_checks_the_saved_theme(qtbot, fake_tools):
+    theme.save_theme("light")
+    win = MainWindow(fake_tools)
+    qtbot.addWidget(win)
+    assert win.theme_actions["light"].isChecked()
+
+
+def test_window_restyles_itself_when_the_palette_changes(qtbot, qapp, window, light_palette,
+                                                         dark_palette):
+    """What happens when Qt switches scheme (offscreen can't, so we switch palette).
+    The window hears of it through a *posted* PaletteChange, hence the waits."""
+    window.open_tool("rotate")                        # category label: Edit's colour
+    light, dark = theme.COLORS["edit"]
+    accent = window.home.cards["rotate"].accent
+
+    qapp.setPalette(light_palette)
+    qtbot.waitUntil(lambda: light in window.tool_page.category.styleSheet(), timeout=TIMEOUT)
+    assert light in accent.styleSheet()
+
+    qapp.setPalette(dark_palette)
+    qtbot.waitUntil(lambda: dark in window.tool_page.category.styleSheet(), timeout=TIMEOUT)
+    assert dark in accent.styleSheet()
+
+
+def test_main_applies_the_saved_theme_before_showing_the_window(qapp, qtbot, monkeypatch,
+                                                               fake_tools, color_schemes):
+    theme.save_theme("dark")
+    shown = []
+
+    def build():
+        win = MainWindow(fake_tools)
+        qtbot.addWidget(win)
+        shown.append((win, list(color_schemes)))
+        return win
+
+    monkeypatch.setattr(app_module, "build_main_window", build)
+    monkeypatch.setattr(type(qapp), "exec", lambda self: 0)     # don't enter the event loop
+    assert app_module.main([]) == 0
+    win, asked_before_building = shown[0]
+    assert asked_before_building == [Qt.ColorScheme.Dark]
+    assert win.isVisible()
+    assert win.theme_actions["dark"].isChecked()
 
 
 # ---- closing the window --------------------------------------------------

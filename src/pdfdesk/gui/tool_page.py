@@ -26,6 +26,7 @@ from pdfdesk.core.runner import ToolResult, default_output
 from pdfdesk.gui import messages, theme
 from pdfdesk.gui.option_widgets import OptionForm
 from pdfdesk.gui.widgets.file_list import FileList, local_paths
+from pdfdesk.gui.widgets.menu_button import MenuButton
 from pdfdesk.gui.widgets.output_picker import OutputPicker
 from pdfdesk.gui.widgets.result_bar import ResultBar
 from pdfdesk.gui.worker import ToolWorker, start_worker
@@ -138,9 +139,11 @@ class ToolPage(QWidget):
         self.cancel_button.clicked.connect(self.cancel)
         self.cancel_button.hide()
 
+        self.menu_button = MenuButton()          # the main window sets its menu
         top = QHBoxLayout()
         top.addWidget(self.back_button)
         top.addStretch(1)
+        top.addWidget(self.menu_button)
         bottom = QHBoxLayout()
         bottom.addWidget(self.status, 1)
         bottom.addWidget(self.progress_bar)

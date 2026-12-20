@@ -9,10 +9,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget, QWidget
+from PySide6.QtCore import QEvent
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent
+from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QStackedWidget, QWidget
 
 from pdfdesk.core.registry import ToolSpec, all_tools, load_tools
+from pdfdesk.gui import theme
 from pdfdesk.gui.home import HomePage
 from pdfdesk.gui.tool_page import ToolPage
 
@@ -38,6 +40,22 @@ class MainWindow(QMainWindow):
         self.tool_page.back_requested.connect(self.show_home)
         self.tool_page.use_output.connect(self.use_output_in)
 
+        # ---- the ☰ menu, the same on both pages ----
+        self.main_menu = QMenu(self)
+        theme_menu = self.main_menu.addMenu("&Theme")
+        group = QActionGroup(self)               # exclusive: one choice is checked
+        self.theme_actions: dict[str, QAction] = {}
+        current = theme.load_theme()
+        for name in theme.THEMES:
+            action = theme_menu.addAction(theme.THEME_LABELS[name])
+            action.setCheckable(True)
+            action.setChecked(name == current)
+            action.triggered.connect(lambda _checked=False, n=name: self.set_theme(n))
+            group.addAction(action)
+            self.theme_actions[name] = action
+        for page in (self.home, self.tool_page):
+            page.menu_button.setMenu(self.main_menu)
+
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(640, 480)
         self.resize(1000, 700)
@@ -55,6 +73,20 @@ class MainWindow(QMainWindow):
         loaded. The same tool keeps its options; only the files are replaced."""
         self.open_tool(tool_id)
         self.tool_page.load_files(paths)
+
+    def set_theme(self, name: str) -> None:
+        """Save and apply a theme from the menu. The palette change that follows
+        comes back through changeEvent, which restyles the window."""
+        theme.save_theme(name)
+        theme.apply_theme(name)
+        self.theme_actions[name].setChecked(True)
+
+    def changeEvent(self, event: QEvent) -> None:
+        # Our choice, or the desktop's when following the system: either way
+        # Qt changes the palette, and stylesheets need re-applying to follow it.
+        if event.type() == QEvent.Type.PaletteChange:
+            theme.refresh_styles(self)
+        super().changeEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """While a tool runs, ask first. On Yes, cancel it and close once its
@@ -84,9 +116,10 @@ def build_main_window(tools: Sequence[ToolSpec] | None = None) -> MainWindow:
 def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv if argv is None else argv)
     app.setApplicationName(APP_NAME)
-    app.setOrganizationName(APP_NAME)        # where QSettings will keep preferences (3d)
+    app.setOrganizationName(APP_NAME)
     app.setDesktopFileName("pdfdesk")        # matches the Phase 8 pdfdesk.desktop launcher
     app.setStyle("Fusion")
+    theme.apply_theme(theme.load_theme())    # before the window exists: no restyle needed
     window = build_main_window()
     window.show()
     return app.exec()

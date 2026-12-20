@@ -93,20 +93,38 @@ def color_schemes(monkeypatch):
     return asked
 
 
-@pytest.fixture
-def dark_palette(qapp):
-    """The application palette made dark (as Fusion's dark scheme does) for one
-    test, then restored. Offscreen can't switch schemes, so tests switch palettes."""
+# Fusion's palettes on X11 (measured with QT_QPA_PLATFORM=xcb, Qt 6.12).
+LIGHT_COLORS = {"Window": "#efefef", "Base": "#ffffff", "AlternateBase": "#f7f7f7",
+                "Button": "#efefef", "WindowText": "#000000", "Text": "#000000",
+                "ButtonText": "#000000"}
+DARK_COLORS = {"Window": "#323232", "Base": "#323232", "AlternateBase": "#2f2f2f",
+               "Button": "#3c3c3c", "WindowText": "#cccccc", "Text": "#cccccc",
+               "ButtonText": "#cccccc"}
+
+
+def _palette_fixture(qapp, colors):
+    """A palette like Fusion's light or dark one, for the test to set with
+    `qapp.setPalette(...)`; the original is restored afterwards. Offscreen can't
+    switch schemes, and the real display starts in the desktop's scheme, so tests
+    that care set the palette themselves."""
     from PySide6.QtGui import QColor, QPalette
 
     original = QPalette(qapp.palette())
-    dark = QPalette(original)
-    for role, value in {"Window": "#323232", "Base": "#323232", "AlternateBase": "#2f2f2f",
-                        "Button": "#3c3c3c", "WindowText": "#cccccc", "Text": "#cccccc",
-                        "ButtonText": "#cccccc"}.items():
-        dark.setColor(getattr(QPalette.ColorRole, role), QColor(value))
-    yield dark
+    palette = QPalette(original)
+    for role, value in colors.items():
+        palette.setColor(getattr(QPalette.ColorRole, role), QColor(value))
+    yield palette
     qapp.setPalette(original)
+
+
+@pytest.fixture
+def light_palette(qapp):
+    yield from _palette_fixture(qapp, LIGHT_COLORS)
+
+
+@pytest.fixture
+def dark_palette(qapp):
+    yield from _palette_fixture(qapp, DARK_COLORS)
 
 
 class Dialogs:

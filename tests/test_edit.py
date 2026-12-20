@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import pymupdf
 import pytest
 
 from pdfdesk import cli
-from pdfdesk.core.edit import (MM, add_page_numbers, crop, fill_form, form_fields, rotate,
-                               watermark)
+from pdfdesk.core.edit import (MM, add_page_numbers, crop, edit_pdf, fill_form, form_fields,
+                               rotate, watermark)
 from pdfdesk.core.errors import InputError, OptionError, ToolCancelled
 from pdfdesk.core.pages import PageSpec
 from pdfdesk.core.registry import get_tool
@@ -477,3 +478,125 @@ def test_fill_form_from_the_cli(form_pdf):
     assert cli.main(["fill-form", str(form_pdf), "--values", "Full name = CLI user",
                      "--flatten"]) == 0
     assert "CLI user" in page_texts(form_pdf.with_name("form-fill-form.pdf"))[0]
+
+
+# ---- edit PDF --------------------------------------------------------------------------------
+
+def edits(*items):
+    return json.dumps(list(items))
+
+
+def pixel(path, index, x_mm, y_mm):
+    """The colour at (x, y) mm of the page as the reader sees it."""
+    with pymupdf.open(path) as doc:
+        pix = doc[index].get_pixmap(dpi=72)
+    return pix.pixel(int(x_mm * MM), int(y_mm * MM))
+
+
+def test_edit_pdf_is_registered():
+    spec = get_tool("edit-pdf")
+    assert (spec.name, spec.category) == ("Edit PDF", "Edit")
+    assert [(o.name, o.required) for o in spec.options] == [("edits", True)]
+
+
+def test_add_text(sample_pdf, tmp_path, progress_log):
+    out = edit_pdf(sample_pdf, tmp_path / "out.pdf", progress=progress_log, edits=edits(
+        {"page": 2, "type": "text", "x": 30, "y": 100, "text": "Approved\nby Jane",
+         "size": 14, "color": "#cc0000"}))
+    progress_log.assert_sane()
+    approved, jane = find_word(out, 1, "Approved"), find_word(out, 1, "Jane")
+    assert abs(approved.x0 - 30 * MM) < 1.5 and abs(approved.y0 - 100 * MM) < 3
+    assert abs((jane.y0 - approved.y0) - 1.2 * 14) < 0.5     # next line, 1.2 × size down
+    with pymupdf.open(out) as doc:
+        span = [s for b in doc[1].get_text("dict")["blocks"] for line in b["lines"]
+                for s in line["spans"] if s["text"] == "Approved"][0]
+        assert span["color"] == 0xcc0000 and round(span["size"]) == 14
+    assert page_texts(out)[0] == "Page 1"                     # page 1 untouched
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_add_text_on_a_rotated_page(sample_pdf, tmp_path, rotation):
+    turned = rotate(sample_pdf, tmp_path / "turned.pdf", angle=rotation)
+    out = edit_pdf(turned, tmp_path / "out.pdf", edits=edits(
+        {"type": "text", "x": 30, "y": 40, "text": "Stamp"}))
+    stamp = find_word(out, 0, "Stamp")
+    assert abs(stamp.x0 - 30 * MM) < 1.5 and abs(stamp.y0 - 40 * MM) < 3
+    assert visible_line_angle(out, 0, "Stamp") == 0           # reads upright
+
+
+def test_shapes_and_whiteout(sample_pdf, tmp_path):
+    out = edit_pdf(sample_pdf, tmp_path / "out.pdf", edits=edits(
+        {"type": "rect", "x": 100, "y": 100, "w": 40, "h": 20, "color": "blue",
+         "fill": "#ffd700"},
+        {"type": "line", "x1": 20, "y1": 200, "x2": 180, "y2": 200, "color": "red",
+         "line_width": 4},
+        {"type": "whiteout", "x": 0, "y": 15, "w": 120, "h": 15}))
+    assert pixel(out, 0, 120, 110) == (255, 215, 0)           # the fill
+    red = pixel(out, 0, 100, 200)
+    assert red[0] > 150 and red[1] < 80 and red[2] < 80
+    # Whiteout hides "Page 1" (drawn at y ≈ 25 mm) but doesn't remove it: Redact does.
+    assert pixel(out, 0, 30, 22) == (255, 255, 255)
+    assert page_texts(out)[0] == "Page 1"
+
+
+def test_add_image_keeping_its_shape(sample_pdf, make_image, tmp_path):
+    picture = make_image("stamp.png", size=(200, 100), color=(0, 128, 0))
+    out = edit_pdf(sample_pdf, tmp_path / "out.pdf", edits=edits(
+        {"page": "1-2", "type": "image", "x": 50, "y": 60, "width": 40, "file": str(picture)}))
+    for index in (0, 1):
+        with pymupdf.open(out) as doc:
+            [info] = doc[index].get_image_info()
+        box = pymupdf.Rect(info["bbox"])
+        assert abs(box.x0 - 50 * MM) < 0.5 and abs(box.y0 - 60 * MM) < 0.5
+        assert abs(box.width - 40 * MM) < 0.5 and abs(box.height - 20 * MM) < 0.5
+    with pymupdf.open(out) as doc:
+        assert doc[2].get_image_info() == []
+
+
+def test_one_object_is_one_edit(sample_pdf, tmp_path):
+    out = edit_pdf(sample_pdf, tmp_path / "out.pdf",
+                   edits='{"type": "text", "x": 10, "y": 10, "text": "Solo"}')
+    assert "Solo" in page_texts(out)[0]
+
+
+@pytest.mark.parametrize("raw, message", [
+    ("[{", "aren't valid JSON"),
+    ("[]", "Enter at least one edit"),
+    ("[1]", "Item 1 isn't an object"),
+    (edits({"type": "circle"}), "type must be one of text, image"),
+    (edits({"type": "text", "x": 1, "y": 1}), r"Item 1 \(text\): 'text' is missing"),
+    (edits({"type": "text", "x": 1, "y": 1, "text": "a", "colour": "red"}),
+     "unknown key 'colour'"),
+    (edits({"type": "text", "x": "ten", "y": 1, "text": "a"}), "'x' must be a number"),
+    (edits({"type": "rect", "x": 1, "y": 1, "w": 0, "h": 5}), "'w' must be more than 0"),
+    (edits({"type": "text", "x": 1, "y": 1, "text": "a", "color": "teal"}),
+     "'teal' isn't a colour"),
+    (edits({"type": "text", "x": 1, "y": 1, "text": "  "}), "the text is empty"),
+    (edits({"type": "image", "x": 1, "y": 1, "width": 9, "file": "/nope.png"}),
+     "image not found"),
+    (edits({"type": "text", "page": 9, "x": 1, "y": 1, "text": "a"}),
+     r"Item 1 \(text\): Page 9 doesn't exist"),
+    (edits({"type": "text", "x": 1, "y": 1, "text": "ok"},
+           {"type": "text", "x": 500, "y": 1, "text": "far"}),
+     r"Item 2 \(text\) starts outside page 1 \(210 × 297 mm\)"),
+])
+def test_edit_pdf_bad_edits(sample_pdf, tmp_path, raw, message):
+    with pytest.raises(OptionError, match=message) as err:
+        edit_pdf(sample_pdf, tmp_path / "out.pdf", edits=raw)
+    assert err.value.option == "edits"
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_edit_pdf_cancelled_leaves_no_output(sample_pdf, tmp_path, cancel_after):
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        edit_pdf(sample_pdf, tmp_path / "out.pdf", progress=cancel_after(1), edits=edits(
+            {"type": "text", "x": 1, "y": 1, "text": "a"},
+            {"type": "text", "x": 1, "y": 9, "text": "b"}))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_edit_pdf_from_the_cli(sample_pdf):
+    assert cli.main(["edit-pdf", str(sample_pdf), "--edits",
+                     edits({"type": "text", "x": 20, "y": 50, "text": "From CLI"})]) == 0
+    assert "From CLI" in page_texts(sample_pdf.with_name("sample-edit-pdf.pdf"))[0]

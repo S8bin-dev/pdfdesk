@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -368,5 +370,160 @@ def fill_form(src: Path, output: Path, *,
         if flatten:
             doc.bake(annots=False, widgets=True)  # fields become plain page content
         progress(len(wanted) + 1, len(wanted) + 1, "Saving")
+        doc.save(tmp, garbage=3, deflate=True)
+    return output
+
+
+# ---- edit PDF ----------------------------------------------------------------------------------
+
+# type → (required keys, optional keys with defaults). Positions and sizes in mm from
+# the top-left of the page as the reader sees it; font size and line width in points.
+EDIT_SCHEMA: dict[str, tuple[tuple[str, ...], dict[str, object]]] = {
+    "text": (("x", "y", "text"), {"size": 12, "color": "black"}),
+    "image": (("x", "y", "width", "file"), {"height": None}),
+    "rect": (("x", "y", "w", "h"), {"color": "black", "fill": None, "line_width": 1}),
+    "line": (("x1", "y1", "x2", "y2"), {"color": "black", "line_width": 1}),
+    "whiteout": (("x", "y", "w", "h"), {}),
+}
+NAMED_COLORS = {"black": "#000000", "white": "#ffffff", "red": "#cc1a1a", "green": "#1a8033",
+                "blue": "#1a4dcc", "gray": "#808080", "grey": "#808080", "yellow": "#ffd700"}
+_EDIT_HELP = ('A JSON list, e.g. [{"page": 1, "type": "text", "x": 20, "y": 30, '
+              '"text": "Hello"}]. Types: text, image, rect, line, whiteout; mm from the '
+              "top-left.")
+
+
+def _color(value: object, where: str) -> tuple[float, float, float]:
+    text = NAMED_COLORS.get(str(value).lower(), str(value))
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", text):
+        raise OptionError(f"{where}: '{value}' isn't a colour.", option="edits",
+                          hint="Use #rrggbb or one of: " + ", ".join(NAMED_COLORS))
+    return tuple(int(text[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+
+@dataclass
+class EditItem:
+    """One validated operation; numbers already in points."""
+    kind: str
+    pages: PageSpec
+    values: dict[str, object]
+    where: str                      # "Item 2 (text)", for messages
+
+
+def parse_edits(text: str) -> list[EditItem]:
+    """Check the JSON list of edits; every problem names the item it is in."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise OptionError(f"The edits aren't valid JSON: {exc.msg} (line {exc.lineno}, "
+                          f"column {exc.colno}).", option="edits", hint=_EDIT_HELP) from None
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list) or not data:
+        raise OptionError("Enter at least one edit.", option="edits", hint=_EDIT_HELP)
+    items = []
+    for n, raw in enumerate(data, start=1):
+        where = f"Item {n}"
+        if not isinstance(raw, dict):
+            raise OptionError(f"{where} isn't an object {{…}}.", option="edits", hint=_EDIT_HELP)
+        kind = raw.get("type")
+        if kind not in EDIT_SCHEMA:
+            raise OptionError(f"{where}: type must be one of {', '.join(EDIT_SCHEMA)}.",
+                              option="edits")
+        where = f"Item {n} ({kind})"
+        required, optional = EDIT_SCHEMA[kind]
+        unknown = set(raw) - set(required) - set(optional) - {"type", "page"}
+        if unknown:
+            raise OptionError(f"{where}: unknown key '{sorted(unknown)[0]}'.", option="edits",
+                              hint=f"Keys for {kind}: page, {', '.join(required)}"
+                                   + "".join(f", {k}" for k in optional))
+        missing = [key for key in required if key not in raw]
+        if missing:
+            raise OptionError(f"{where}: '{missing[0]}' is missing.", option="edits")
+        try:
+            pages = PageSpec.parse(str(raw.get("page", 1)))
+        except OptionError as exc:
+            raise OptionError(f"{where}: {exc.message}", option="edits") from None
+        values = {**optional, **{k: v for k, v in raw.items() if k not in ("type", "page")}}
+        for key, value in values.items():
+            if key in ("text", "file", "color", "fill"):
+                continue
+            if value is None and key == "height":
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise OptionError(f"{where}: '{key}' must be a number, not {value!r}.",
+                                  option="edits")
+            if value < 0 or (key in ("w", "h", "width", "height", "size") and value == 0):
+                raise OptionError(f"{where}: '{key}' must be more than 0.", option="edits")
+            values[key] = value if key in ("size", "line_width") else value * MM
+        if kind == "text" and not str(values["text"]).strip():
+            raise OptionError(f"{where}: the text is empty.", option="edits")
+        for key in ("color", "fill"):
+            if values.get(key) is not None:
+                values[key] = _color(values[key], where)
+        if kind == "image":
+            path = Path(str(values["file"])).expanduser()
+            if not path.is_file():
+                raise OptionError(f"{where}: image not found: {path}", option="edits")
+            values["file"] = path
+        items.append(EditItem(kind, pages, values, where))
+    return items
+
+
+def _apply_edit(page: pymupdf.Page, item: EditItem) -> None:
+    v, derotate = item.values, page.derotation_matrix
+    start = pymupdf.Point(v.get("x", v.get("x1", 0)), v.get("y", v.get("y1", 0)))
+    if not page.rect.contains(start):
+        raise OptionError(f"{item.where} starts outside page {page.number + 1} "
+                          f"({page.rect.width / MM:.0f} × {page.rect.height / MM:.0f} mm).",
+                          option="edits")
+    if item.kind == "text":
+        font = pymupdf.Font("helv")
+        for n, line in enumerate(str(v["text"]).split("\n")):
+            baseline = start + (0, font.ascender * v["size"] + n * 1.2 * v["size"])
+            page.insert_text(baseline * derotate, line, fontname="helv", fontsize=v["size"],
+                             color=v["color"], rotate=page.rotation)
+    elif item.kind == "image":
+        try:
+            picture = pymupdf.Pixmap(str(v["file"]))
+        except Exception:
+            raise OptionError(f"{item.where}: {v['file'].name} isn't an image PDFDesk can "
+                              "read.", option="edits") from None
+        height = v["height"] or v["width"] * picture.height / picture.width
+        box = pymupdf.Rect(start, start + (v["width"], height))
+        page.insert_image(box * derotate, filename=str(v["file"]), rotate=page.rotation,
+                          keep_proportion=v["height"] is None)
+    elif item.kind == "line":
+        end = pymupdf.Point(v["x2"], v["y2"])
+        page.draw_line(start * derotate, end * derotate, color=v["color"],
+                       width=v["line_width"])
+    else:
+        box = pymupdf.Rect(start, start + (v["w"], v["h"]))
+        if item.kind == "whiteout":           # hides what's under it; Redact removes it
+            page.draw_rect(box * derotate, color=None, fill=(1, 1, 1), width=0)
+        else:
+            page.draw_rect(box * derotate, color=v["color"], fill=v["fill"],
+                           width=v["line_width"])
+
+
+@tool(name="Edit PDF", category="Edit", inputs="pdf", output="pdf")
+def edit_pdf(src: Path, output: Path, *,
+             edits: Annotated[str, Text(
+                 multiline=True,
+                 placeholder='[{"page": 1, "type": "text", "x": 20, "y": 30, "text": "Hello"}]',
+                 help="A JSON list of text, image, rect, line and whiteout items, in mm "
+                      "from the top-left")],
+             progress: ProgressFn | None = None) -> Path:
+    """Add text, pictures, boxes, lines and white-out to pages."""
+    progress = progress or noop_progress
+    items = parse_edits(edits)
+    with open_pdf(src) as doc, safe_output(output) as tmp:
+        for i, item in enumerate(items):
+            try:
+                indexes = item.pages.resolve(doc.page_count)
+            except OptionError as exc:
+                raise OptionError(f"{item.where}: {exc.message}", option="edits") from None
+            for index in indexes:
+                _apply_edit(doc[index], item)
+            progress(i + 1, len(items), f"{item.where} done")
         doc.save(tmp, garbage=3, deflate=True)
     return output

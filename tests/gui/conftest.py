@@ -20,16 +20,16 @@ from pdfdesk.core.registry import FileSpec, ToolSpec  # noqa: E402
 
 
 def _fake_tool(tool_id: str, name: str, category: str, description: str = "Does things.",
-               inputs: str = "pdf") -> ToolSpec:
+               inputs: str = "pdf", output: str = "pdf") -> ToolSpec:
     """A ToolSpec that isn't registered: GUI tests stay stable as real tools are added."""
     return ToolSpec(id=tool_id, name=name, category=category, description=description,
-                    inputs=FileSpec.parse(inputs), output=FileSpec.parse("pdf"),
+                    inputs=FileSpec.parse(inputs), output=FileSpec.parse(output),
                     options=(), func=lambda src, output, *, progress=None: output)
 
 
 @pytest.fixture
 def make_tool() -> Callable[..., ToolSpec]:
-    """make_tool("merge", "Merge PDF", "Organize", "Combine PDFs.", inputs="pdf{2,}")"""
+    """make_tool("merge", "Merge PDF", "Organize", "Combine PDFs.", inputs="pdf{2,}", output="pdf")"""
     return _fake_tool
 
 

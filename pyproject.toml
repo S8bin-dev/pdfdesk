@@ -22,6 +22,9 @@ dev = ["pytest>=8.0", "pytest-qt>=4.4"]
 [project.scripts]
 pdfdesk = "pdfdesk.cli:main"
 
+[project.gui-scripts]
+pdfdesk-gui = "pdfdesk.gui.app:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

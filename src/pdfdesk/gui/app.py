@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QStackedWidget, 
 from pdfdesk.core.registry import ToolSpec, all_tools, load_tools
 from pdfdesk.gui import theme
 from pdfdesk.gui.home import HomePage
+from pdfdesk.gui.style import PdfDeskStyle
 from pdfdesk.gui.tool_page import ToolPage
 
 APP_NAME = "PDFDesk"
@@ -118,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     app.setDesktopFileName("pdfdesk")        # matches the Phase 8 pdfdesk.desktop launcher
-    app.setStyle("Fusion")
+    app.setStyle(PdfDeskStyle())             # Fusion with our own clear-button icon
     theme.apply_theme(theme.load_theme())    # before the window exists: no restyle needed
     window = build_main_window()
     window.show()

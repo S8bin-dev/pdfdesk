@@ -13,7 +13,7 @@ Phase 2 left 6 registered tools and a CLI generated from the registry. The GUI i
 | **3b** ✓ | Generic tool page | `option_widgets.py`, `widgets/file_list.py`, `widgets/output_picker.py`, `messages.py`, `tool_page.py`. Run works, synchronously with a busy cursor |
 | **3c** ✓ | Worker + result bar | `worker.py` (a QThread relaying a child process), `core/process.py`, `desktop.py`, `widgets/result_bar.py`. Progress bar, Cancel, "Stop?" on leaving, result bar with Open / Show in folder / Use in |
 | **3d** ✓ | Theme | `theme.py`, `widgets/menu_button.py`. System/Light/Dark in a ☰ menu, saved with `QSettings`, applied via `QStyleHints.setColorScheme` on the Fusion style; stylesheets re-applied on every palette change |
-| 3e | Polish + screenshot debugging | Done when all Phase 2 tools work from the GUI with drag-and-drop |
+| **3e** ✓ | Polish + screenshot debugging | `style.py`: `PdfDeskStyle` (Fusion + a palette-coloured ✕ clear button). Every page reviewed in both themes from screenshots |
 
 ## 3a: what exists
 
@@ -99,6 +99,12 @@ Fixed colours: cards' accent bar, the tool page's category label, inline option 
 - **The start palette is the desktop's.** On a dark desktop, xcb starts dark, and even `QStyleFactory.create("Fusion").standardPalette()` is dark. Tests that need a known palette set one; contrast checks use the measured colours (`LIGHT_COLORS`, `DARK_COLORS` in `tests/gui/conftest.py`).
 - **Tests must not touch real settings.** The autouse `settings_dir` fixture points `QSettings` at a fresh folder per test (`QSettings.setPath`); `~/.config/PDFDesk` is never written by tests.
 
+## 3e: polish
+
+- `gui/style.py`: `PdfDeskStyle(QProxyStyle)` wraps Fusion and replaces only `SP_LineEditClearButton` with `CrossIconEngine`, a ✕ painted in the palette's placeholder-text colour **at draw time**, so it follows a theme switch with no restyling. `main()` sets it instead of plain `"Fusion"`.
+- Screenshot review (home + every tool page, light and dark, `QT_QPA_PLATFORM=xcb` and `QWidget.grab()`): nothing else needed changing.
+- **G21 Clear icon (3e):** our own ✕ rather than the desktop's `edit-clear` (a broom on Pop!_OS, drawn in a fixed dark colour). Reason: it must be visible in both themes, and an icon engine that reads the palette when painting needs no restyle hook.
+
 ## Testing
 - `.venv/bin/pytest tests/gui -v` runs headless: `tests/gui/conftest.py` sets `QT_QPA_PLATFORM=offscreen` unless it's already set. To watch the tests run on screen: `QT_QPA_PLATFORM=xcb .venv/bin/pytest tests/gui -v`.
 - Fixtures `make_tool` / `fake_tools` give unregistered `ToolSpec`s, so GUI tests don't break as real tools are added; one test per page also builds from the real registry.
@@ -106,6 +112,7 @@ Fixed colours: cards' accent bar, the tool page's category label, inline option 
 - 3b: `test_option_widgets.py` (each option kind; a form for every registered tool), `test_file_list.py` (filtering, reordering, a synthetic `QDropEvent`), `test_output_picker.py`, `test_tool_page.py` (when Run is allowed; a page for every registered tool), `test_run.py` (each of the 6 tools end to end through the GUI, replace prompt, user errors and bugs). Dialogs are never opened in tests: `QFileDialog.*` and `messages.show_error` / `confirm_overwrite` are monkeypatched.
 - 3c: `test_worker.py` (progress, results, user errors, bugs as `ToolCrashed`, a dying child, cancel with no leftover files, the `quit` regression), `test_result_bar.py` (Open / Show in folder, when the bar hides, `compatible_tools`, the Use in menu), plus running/Cancel/"Stop?" tests in `test_run.py` and close/Use in tests in `test_app.py`. Fixtures in `tests/gui/conftest.py`: `dialogs` (records `show_error`, `confirm_overwrite`, `confirm_stop`), `slow_tool` (reports "Half way" until `slow_tool.release.set()`), and the autouse `desktop_calls` (no test ever opens a real app or file manager). Each GUI run starts a process, so `tests/gui` takes ~8 s.
 - 3d: `test_theme.py` (saved choice, scheme asked for, contrast of every colour pair, `fill`, `refresh_styles`, and a pixel test showing `palette(...)` stays stale until refreshed), plus menu, restyle-on-palette-change and `main()` tests in `test_app.py`. Autouse fixtures `settings_dir` and `color_schemes`. The theme tests also pass with `QT_QPA_PLATFORM=xcb`.
+- 3e: `test_style.py` (the ✕ takes the light and the dark palette's colour; Fusion underneath).
 - `tests/test_core_no_qt.py` imports all of `pdfdesk.core` and `pdfdesk.cli` in a fresh process and fails if PySide6 or `pdfdesk.gui` got loaded.
 - To see the layout without a display: render a widget with `QWidget.grab().save("shot.png")` under `QT_QPA_PLATFORM=offscreen` and look at the PNG.
 

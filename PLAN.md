@@ -171,7 +171,9 @@ Chain tools into saved recipes (e.g. "Scan → OCR → Compress → Protect"), b
   - [x] 3c: tools run in a worker process with progress bar and Cancel; "Stop?" on Back/close; result bar with Open, Show in folder, Use in (461 tests pass)
   - [x] 3d: System/Light/Dark in a ☰ menu, saved, switched live; light/dark colour pairs at ≥ 4.5:1 contrast (494 tests pass)
   - [x] 3e: polish: palette-coloured ✕ instead of the desktop's broom clear icon; every page reviewed in both themes from screenshots (497 tests pass)
-- [ ] Phase 4: `/newtool` skill + 7 tools
+- [x] Phase 4: `/newtool` skill + 7 tools (decisions D10–D17 in `docs/engine-design.md`)
+  - [x] `core/external.py` (run programs with timeout, Cancel, process-group kill) · [x] `/newtool` skill + `scripts/newtool.py`
+  - [x] Compress (Ghostscript) · [x] Repair · [x] Protect · [x] Unlock · [x] Add Page Numbers · [x] Add Watermark · [x] Crop (603 tests pass)
 - [ ] Phase 5: Conversions + OCR
 - [ ] Phase 6: Visual tools
 - [ ] Phase 7: Scan + Intelligence

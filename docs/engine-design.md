@@ -287,3 +287,27 @@ Engine tests (written alongside the code in Phase 2 step 1):
 - **D7 Page syntax:** 1-based; `5`, `1-3`, `8-`, `last`, `all`, `odd`, `even`, comma-separated; backwards ranges are an error.
 - **D8 Multi-file outputs** (split, PDF → images): a folder of numbered files (`report-001.pdf`, …), not a zip.
 - **D9 Timing:** Phase 1 ends with this document committed; the engine code is the first step of Phase 2.
+
+---
+
+## Phase 4: external programs, `/newtool`, seven tools (built 2026-12-20, autonomously)
+
+### What exists
+| File | Contents |
+|---|---|
+| `core/external.py` | `require_program(name)` → path or `MissingDependency` (hint: the `apt install` line from `PROGRAMS`). `run_external(cmd, *, timeout, progress, message, ok_codes, env, cwd)` → `ExternalResult(returncode, stdout, stderr)`. No shell; output to temp files (a chatty program can't fill a pipe); polls every 0.25 s calling `progress(0, 0, message)`; on `ToolCancelled` or timeout kills the **process group** (`start_new_session=True`), so helpers a program starts die too; a bad exit code → `ExternalToolError` with the last 15 lines of stderr |
+| `scripts/newtool.py` | `scaffold(name, module, inputs, output, tool_id)`: appends a working stub (copies the PDF, reports progress) to `core/<module>.py` (creating it with imports), adds the module to `TOOL_MODULES`, appends starter tests (registered, writes output, cancel leaves nothing, runner, CLI). Single-input tools only |
+| `.claude/skills/newtool/SKILL.md` | `/newtool "Name" <module> …`: read the contract → scaffold → starter tests → real body → behaviour tests → full suite → PLAN + commit |
+| `core/optimize.py` | `compress(level)`, `repair` |
+| `core/security.py` | `protect(password, allow_printing, allow_copying)`, `unlock(password)` |
+| `core/edit.py` | `add_page_numbers(position, text, first_number, pages, font_size)`, `watermark(text, font_size, angle, opacity, color, pages)`, `crop(top, bottom, left, right, auto, pages)`; shared `_resolve`, `MM` |
+
+### Decisions (made without the user, with reasons)
+- **D10 Compress = Ghostscript presets.** low/recommended/extreme → `/printer` (300 dpi) / `/ebook` (150 dpi) / `/screen` (72 dpi). Reason: well-tested, one flag each. If the result isn't smaller, the original bytes are kept (a "compressed" file must never grow).
+- **D11 Repair = pikepdf first, MuPDF second.** qpdf rebuilds broken xref tables; MuPDF's repair heuristics differ, so it gets a second try. No external program needed (qpdf the CLI isn't used). Encrypted input → `PasswordRequired`.
+- **D12 Protect = AES-256 (R6), random owner password.** One password for the user; the owner password is a random token so the print/copy permissions actually bind (if owner = user, anyone with the password has full rights). Unlock with the user password removes everything.
+- **D13 Unlock takes an optional password**: restrictions-only PDFs open without one. A wrong or missing password is an `OptionError` on the `password` field (the GUI shows it inline); an unencrypted input is an `InputError` ("nothing to unlock"), not a silent copy.
+- **D14 Visible coordinates.** Page numbers, watermark and crop measure in `page.rect` (the page as the reader sees it, after /Rotate) and convert with `page.derotation_matrix`; text is drawn with `rotate=page.rotation` / `morph=Matrix(angle + page.rotation)`. Reason: "bottom", "top margin" and "45°" must mean what the user sees.
+- **D15 Page numbers:** `{n}` and `{total}` are replaced with `str.replace`, not `str.format` (braces typed by the user can't crash it); `{total}` is the last number printed, so "Page {n} of {total}" stays right when the cover is skipped (`pages="2-"`).
+- **D16 Watermark is text only**, drawn over the content with transparency (`TextWriter(opacity=…)`), shrunk to fit along its angle. Reason: an image watermark needs an *optional* file option, which the option table doesn't have; image stamping comes with Sign (Phase 6).
+- **D17 Crop units are millimetres**; "Trim blank margins" renders the page at 50 dpi in grey and keeps the non-white box (anything ≥ 245 counts as paper), then the four values become padding. Reason: vector bounding boxes include invisible white fills; a render sees what the reader sees. Blank pages are left alone. Crop boxes are clamped to the media box (float rounding).

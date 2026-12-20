@@ -311,3 +311,34 @@ Engine tests (written alongside the code in Phase 2 step 1):
 - **D15 Page numbers:** `{n}` and `{total}` are replaced with `str.replace`, not `str.format` (braces typed by the user can't crash it); `{total}` is the last number printed, so "Page {n} of {total}" stays right when the cover is skipped (`pages="2-"`).
 - **D16 Watermark is text only**, drawn over the content with transparency (`TextWriter(opacity=…)`), shrunk to fit along its angle. Reason: an image watermark needs an *optional* file option, which the option table doesn't have; image stamping comes with Sign (Phase 6).
 - **D17 Crop units are millimetres**; "Trim blank margins" renders the page at 50 dpi in grey and keeps the non-white box (anything ≥ 245 counts as paper), then the four values become padding. Reason: vector bounding boxes include invisible white fills; a render sees what the reader sees. Blank pages are left alone. Crop boxes are clamped to the media box (float rounding).
+
+---
+
+## Phase 5: conversions + OCR (built 2026-12-20, autonomously)
+
+### What exists
+| Tool (id) | Module | Engine |
+|---|---|---|
+| Word / PowerPoint / Excel to PDF (`word-to-pdf`, …) | `convert_to.py` | `office_to_pdf`: `soffice --headless --convert-to pdf` via `run_external`, a throwaway profile per run |
+| HTML to PDF (`html-to-pdf`) | `convert_to.py` | `pymupdf.Story` + `DocumentWriter`; paper A4/Letter, margin mm |
+| PDF to Markdown (`pdf-to-markdown`) | `convert_from.py` | `pymupdf4llm.to_markdown`, one page at a time, `use_ocr=False` |
+| PDF to PDF/A (`pdf-to-pdfa`, option `standard` 1b/2b/3b) | `convert_from.py` | Ghostscript `-dPDFA=n` + a generated `PDFA_def.ps` with an sRGB ICC profile |
+| PDF to Excel (`pdf-to-excel`) | `convert_from.py` | `page.find_tables()` + openpyxl |
+| PDF to PowerPoint (`pdf-to-powerpoint`) | `convert_from.py` | python-pptx: page pictures, text in the notes |
+| PDF to Word (`pdf-to-word`) | `convert_from.py` | pdf2docx |
+| OCR PDF (`ocr`) | `optimize.py` | `ocrmypdf` via `run_external` |
+
+New output kinds `docx`, `pptx`, `xlsx`, `markdown` (one extension each) and `KIND_NOUNS` ("1 Word file").
+New dependencies (venv): `pymupdf4llm`, `pdf2docx`, `python-pptx`, `openpyxl`.
+A read-only reviewer agent lives in `.claude/agents/pdfdesk-reviewer.md`.
+
+### Decisions (made without the user, with reasons)
+- **D18 Office → PDF = LibreOffice headless, one tool per kind**, as PLAN lists. Each run uses `-env:UserInstallation=<temp dir>`: a LibreOffice window the user has open would otherwise swallow the request (or a stale lock would block it). Output is checked to exist; LibreOffice exits 0 even when it converts nothing.
+- **D19 HTML → PDF = PyMuPDF `Story`**, not Qt WebEngine (`core/` may not import Qt) and not LibreOffice (poor HTML import). Handles ordinary HTML/CSS and images next to the file; no JavaScript. Bytes are decoded as UTF-8 with replacement.
+- **D20 Output kinds are exact** (`docx`, not `word`): a tool's default output name takes the kind's first extension, and pdf2docx writes .docx whatever the name says.
+- **D21 PDF → Markdown never OCRs**: pymupdf4llm would silently run Tesseract (slow, surprising); scans go through OCR PDF first. Images are left out (a Markdown file plus an image folder is a different output shape).
+- **D22 PDF/A needs an output intent**: plain `-dPDFA=2` marks the file as PDF/A but adds no OutputIntent, so it isn't valid PDF/A. `PDFA_def.ps` adds an sRGB one, from the system ICC profile or, if none, one made by Pillow. `-dPDFACompatibilityPolicy=1` drops features PDF/A forbids instead of failing. The option is `standard` because `version` is reserved (it's a CLI flag).
+- **D23 PDF → Excel: one sheet per table**, named "Page N table M"; a cell that is plainly a number becomes a number (thousands commas removed), but leading zeros ("007") stay text. No tables → `InputError` with a hint (OCR for scans), not an empty workbook.
+- **D24 PDF → PowerPoint = pictures**: one slide per page, the slide sized like the first page, the page's text in the slide notes (searchable, copyable). Rebuilding editable slides from PDF drawing commands isn't reliable.
+- **D25 PDF → Word = pdf2docx**, which has no progress callback and catches `Exception` per page: its root-logger lines "(i/n) Page p" are routed (temporarily, and only to our handler) into progress, and Cancel raises a private `BaseException` from the handler that pdf2docx can't swallow. Its `import fitz` FutureWarning is silenced at import.
+- **D26 OCR = OCRmyPDF** with `--output-type pdf` (fast; PDF/A has its own tool), modes skip-text / redo / force, optional deskew and rotate. Languages are checked against `tesseract --list-langs` before starting; a missing one names the apt package. Timeout: 120 s + 60 s per page.

@@ -174,7 +174,10 @@ Chain tools into saved recipes (e.g. "Scan → OCR → Compress → Protect"), b
 - [x] Phase 4: `/newtool` skill + 7 tools (decisions D10–D17 in `docs/engine-design.md`)
   - [x] `core/external.py` (run programs with timeout, Cancel, process-group kill) · [x] `/newtool` skill + `scripts/newtool.py`
   - [x] Compress (Ghostscript) · [x] Repair · [x] Protect · [x] Unlock · [x] Add Page Numbers · [x] Add Watermark · [x] Crop (603 tests pass)
-- [ ] Phase 5: Conversions + OCR
+- [x] Phase 5: Conversions + OCR (decisions D18–D26 in `docs/engine-design.md`)
+  - [x] Word / PowerPoint / Excel → PDF (LibreOffice) · [x] HTML → PDF (PyMuPDF Story)
+  - [x] PDF → Markdown · [x] PDF → PDF/A · [x] PDF → Excel · [x] PDF → PowerPoint · [x] PDF → Word · [x] OCR (670 tests pass)
+  - [x] Read-only reviewer agent `.claude/agents/pdfdesk-reviewer.md`
 - [ ] Phase 6: Visual tools
 - [ ] Phase 7: Scan + Intelligence
 - [ ] Phase 8: Package + GitHub

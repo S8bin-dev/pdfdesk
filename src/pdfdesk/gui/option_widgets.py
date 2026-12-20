@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
 from pdfdesk.core.errors import OptionError
 from pdfdesk.core.options import REQUIRED, File, Number, OptionSpec, Text
 from pdfdesk.core.pages import PageSpec
-from pdfdesk.core.registry import KINDS
+from pdfdesk.core.registry import KIND_NOUNS, KINDS
 from pdfdesk.gui import theme
 
 SPIN_LIMIT = 1_000_000          # spin boxes need bounds; used when Number gives none
@@ -44,7 +44,7 @@ def file_filter(kind: str | None) -> str:
     if kind is None:
         return "All files (*)"
     patterns = " ".join(f"*{ext} *{ext.upper()}" for ext in KINDS[kind])
-    noun = "PDF" if kind == "pdf" else kind.capitalize()
+    noun = KIND_NOUNS.get(kind, kind.capitalize())
     return f"{noun} files ({patterns})"
 
 

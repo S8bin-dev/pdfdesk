@@ -58,6 +58,19 @@ def test_filespec_describe_count(text, expected):
     assert FileSpec.parse(text).describe_count() == expected
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("word", "1 Word file"), ("powerpoint+", "1 or more PowerPoint files"),
+    ("excel", "1 Excel file"), ("html", "1 HTML file"), ("image", "1 image file"),
+])
+def test_filespec_nouns(text, expected):
+    assert FileSpec.parse(text).describe_count() == expected
+
+
+def test_every_kind_has_extensions_starting_with_a_dot():
+    for kind, extensions in registry.KINDS.items():
+        assert extensions and all(e.startswith(".") and e == e.lower() for e in extensions), kind
+
+
 # ---- @tool builds the right ToolSpec ----------------------------------------
 
 

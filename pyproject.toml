@@ -14,6 +14,10 @@ dependencies = [
     "PyMuPDF>=1.24",
     "pypdf>=5.0",
     "pikepdf>=9.0",
+    "pymupdf4llm>=0.2",      # PDF → Markdown
+    "pdf2docx>=0.5",         # PDF → Word
+    "python-pptx>=1.0",      # PDF → PowerPoint
+    "openpyxl>=3.1",         # PDF → Excel
 ]
 
 [project.optional-dependencies]

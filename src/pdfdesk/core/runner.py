@@ -44,7 +44,7 @@ def check_inputs(spec: ToolSpec, inputs: Sequence[Path]) -> None:
         if not path.is_file():
             raise InputError(f"{path} is a folder, not a file.")
         if path.suffix.lower() not in allowed:
-            noun = "PDF" if fs.kind == "pdf" else fs.kind
+            noun = fs.noun
             raise InputError(f"{path.name} isn't a {noun} file.",
                              hint=f"{spec.name} accepts: {', '.join(allowed)}")
         if fs.kind == "pdf":

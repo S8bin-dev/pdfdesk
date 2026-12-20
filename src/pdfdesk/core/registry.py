@@ -34,6 +34,18 @@ KINDS: dict[str, tuple[str, ...]] = {
     "powerpoint": (".ppt", ".pptx", ".odp"),
     "excel": (".xls", ".xlsx", ".ods"),
     "html": (".html", ".htm"),
+    # Output kinds with exactly one extension, for tools that write that format.
+    "docx": (".docx",),
+    "pptx": (".pptx",),
+    "xlsx": (".xlsx",),
+    "markdown": (".md",),
+}
+
+# How a kind is named in messages ("1 Word file"); default: the kind itself.
+KIND_NOUNS: dict[str, str] = {
+    "pdf": "PDF", "word": "Word", "powerpoint": "PowerPoint", "excel": "Excel",
+    "html": "HTML", "docx": "Word", "pptx": "PowerPoint", "xlsx": "Excel",
+    "markdown": "Markdown",
 }
 
 # Modules that define tools, imported by load_tools(). Add each new one here.
@@ -91,9 +103,14 @@ class FileSpec:
     def extensions(self) -> tuple[str, ...]:
         return KINDS[self.kind]
 
+    @property
+    def noun(self) -> str:
+        """ "PDF", "Word", "image": how the kind is named in messages."""
+        return KIND_NOUNS.get(self.kind, self.kind)
+
     def describe_count(self) -> str:
         """For error messages: "1 PDF file", "at least 2 PDF files", "1 or more image files"."""
-        noun = "PDF" if self.kind == "pdf" else self.kind
+        noun = self.noun
         if self.max == self.min:
             count = str(self.min)
         elif self.max is None and self.min == 1:

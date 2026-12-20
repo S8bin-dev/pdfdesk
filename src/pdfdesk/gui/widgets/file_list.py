@@ -30,12 +30,12 @@ def local_paths(mime: QMimeData) -> list[Path]:
 
 
 def kind_noun(fs: FileSpec) -> str:
-    return "PDF" if fs.kind == "pdf" else fs.kind
+    return fs.noun
 
 
 def a_or_an(noun: str) -> str:
-    """ "a PDF", "an image"."""
-    return f"{'an' if noun[:1].lower() in 'aeiou' else 'a'} {noun}"
+    """ "a PDF", "an image", "an HTML"."""
+    return f"{'an' if noun[:1].lower() in 'aeiou' or noun == 'HTML' else 'a'} {noun}"
 
 
 class _DropList(QListWidget):

@@ -1,6 +1,6 @@
 # GUI design: Phase 3 (PySide6)
 
-> Status: **approved 2026-12-20**; 3a and 3b built the same day. Source of truth for how the GUI in `src/pdfdesk/gui/` is put together. Change this file when the design changes.
+> Status: **approved 2026-12-20**; 3a, 3b and 3c built the same day (3c changed the worker from a thread to a process, G16). Source of truth for how the GUI in `src/pdfdesk/gui/` is put together. Change this file when the design changes.
 
 ## Context
 Phase 2 left 6 registered tools and a CLI generated from the registry. The GUI is generated from the same registry (`core/registry.py`), so a new tool never needs its own GUI code. Dependencies point one way only: `gui/` → `core/`. Tools run only through `runner.run_tool`, the same path the CLI uses.
@@ -11,7 +11,7 @@ Phase 2 left 6 registered tools and a CLI generated from the registry. The GUI i
 |---|---|---|
 | **3a** ✓ | Window, home grid, filter and search, placeholder page, launchers, pytest-qt | `app.py`, `home.py`, `widgets/tool_card.py`, `widgets/flow_layout.py`, `tool_page.py` (placeholder) |
 | **3b** ✓ | Generic tool page | `option_widgets.py`, `widgets/file_list.py`, `widgets/output_picker.py`, `messages.py`, `tool_page.py`. Run works, synchronously with a busy cursor |
-| 3c | `worker.py` + result screen | Move `ToolPage.run` onto a QObject worker on a QThread calling `run_tool`. Its progress callback emits `progress(int,int,str)` and raises `ToolCancelled` on Cancel (engine D6). `finished(ToolResult)` / `failed(Exception)`, shown with the existing `messages.show_error`. Result screen: Open, Show in folder, Use output in another tool |
+| **3c** ✓ | Worker + result bar | `worker.py` (a QThread relaying a child process), `core/process.py`, `desktop.py`, `widgets/result_bar.py`. Progress bar, Cancel, "Stop?" on leaving, result bar with Open / Show in folder / Use in |
 | 3d | Theme | System/Light/Dark switch saved with `QSettings`, applied via `QStyleHints.setColorScheme` on the Fusion style |
 | 3e | Polish + screenshot debugging | Done when all Phase 2 tools work from the GUI with drag-and-drop |
 
@@ -58,11 +58,36 @@ Page layout, top to bottom: header → **Files** → **Options** (only if the to
 - **Labels are tool metadata:** a bad label ("Dpi") is fixed in the tool's signature (`Number(label="DPI")`), which also fixes the CLI's messages.
 - **Images to PDF turns A4 sideways for landscape images** (`convert_to.py`), so tests compare orientation-aware sizes.
 
+## 3c: worker, progress and the result bar
+
+Running a tool: Run → (`confirm_overwrite` if the output exists) → `ToolWorker` → a QThread → a **child process** running `run_tool` → messages back over a pipe → Qt signals on the GUI thread → the page.
+
+| File | Contents |
+|---|---|
+| `core/process.py` | Child side, no Qt. `child_main(conn, cancel, spec, inputs, output, options, overwrite)` sends `("progress", done, total, msg)`*, then `("result", ToolResult)` or `("error", exc)`. Its progress callback raises `ToolCancelled` once the `cancel` Event is set, or if the GUI process went away (re-parented). `ToolCrashed(type_name, message, traceback_text)`: a bug in the child, which travels as text because the original exception may not pickle |
+| `gui/worker.py` | `ToolWorker(QObject)`: signals `progress(int,int,str)`, `finished(ToolResult)`, `failed(Exception)`; `cancel()`, `is_cancelled()`. `run()` (on the QThread) starts a `spawn` child, waits on the pipe (which releases the GIL), and relays. A child that dies without a final message → `ToolCrashed("ProcessExit", "… exit code N")`. `start_worker(worker, on_stopped)`: `thread.quit` connected **directly**, `on_stopped` connected **before** `start()` |
+| `gui/tool_page.py` | Bottom row: status, `progress_bar` (busy until the first report), `cancel_button` instead of Run while running. `run() -> bool`, `cancel()`, `is_running()`, `request_back()` (Back/Esc/Alt+Left), `stop_then(action)` (ask "Stop?"; on Yes cancel and call `action` after the run), `load_files(paths)`. Signals `run_started`, `run_done(result or None)` (after the thread has stopped), `use_output(tool_id, paths)`. The form is disabled and drops are ignored while running. "Cancelled." in the status line after a cancel |
+| `gui/app.py` | `closeEvent`: while running, ignore the close, `stop_then(self.close)`. `use_output_in(tool_id, paths)` → `open_tool` + `load_files` |
+| `gui/widgets/result_bar.py` | `ResultBar(tools)`: ✓ "Saved …" + Open, Show in folder, "Use in ▾". `show_result(text, output, files, kind)`. `compatible_tools(tools, kind, count)` (pure). Hidden by any change to files, options or output, by a new run, and by another tool |
+| `gui/desktop.py` | `open_path(path)` (`QDesktopServices.openUrl`), `show_in_folder(path)`: async D-Bus `org.freedesktop.FileManager1.ShowItems` (argument type `as`), falling back to opening the parent folder |
+| `gui/messages.py` | `confirm_stop(parent, tool_name)` (default No); `error_box` shows a `ToolCrashed`'s own type, message and child traceback |
+| `gui/__main__.py` | `if __name__ == "__main__":` guard (spawn children re-import the main module) |
+
+### Lessons from building 3c
+- **The GIL decides thread vs process.** PyMuPDF holds the GIL while saving a page (PNG at 300 DPI: 75 ms each; rendering itself is 10 ms). With the tool on a thread, every Python slot on the GUI side (progress, timers, button clicks) waited for it: a 200 ms timer fired **once** in a 4.6 s run. Throttling progress didn't help. In a child process, the same run keeps a 20 ms timer on time (worst 1–11 ms late), and the job is no slower. Starting a process costs about 115 ms per run. Measure responsiveness with a timer running in `QEventLoop.exec()`, not with `processEvents()` (which doesn't return while new events keep arriving).
+- **Queued `thread.quit` can hang.** Connected normally, `worker.finished → thread.quit` runs through the GUI event loop; a `thread.wait()` on the GUI thread before that never returns. Connect it with `DirectConnection` (`quit()` is thread-safe). A test reproduces the hang by waiting without processing events.
+- **Connect before starting.** A fast run can finish before a signal connected after `start()`, so `on_stopped` is connected first. Keep Python references to the QThread until it has stopped and been `wait()`ed.
+- **Pickling surprises:** a sentinel (`REQUIRED`) must pickle by name or `is REQUIRED` fails in the child; exceptions with required keyword arguments need `__reduce__`; tool functions must be importable (no lambdas or closures), so test fakes live in `tests/gui/fake_tools.py` and talk to tests through files.
+- **pytest-qt closes widgets before fixture teardown.** A test that leaves a run going gets its window closed (our `closeEvent` then asks "Stop?") and deleted, and `run_done` never comes. Tests must end their own runs; fixtures only wait for the thread.
+- **A spawn child re-imports `__main__`.** An unguarded script (ours, or a throwaway experiment) starts the whole program again in every child.
+- **`QPushButton.setMenu`** gives "Use in ▾" the same size as its neighbours; a `QToolButton` with InstantPopup drew its arrow over the text.
+
 ## Testing
 - `.venv/bin/pytest tests/gui -v` runs headless: `tests/gui/conftest.py` sets `QT_QPA_PLATFORM=offscreen` unless it's already set. To watch the tests run on screen: `QT_QPA_PLATFORM=xcb .venv/bin/pytest tests/gui -v`.
 - Fixtures `make_tool` / `fake_tools` give unregistered `ToolSpec`s, so GUI tests don't break as real tools are added; one test per page also builds from the real registry.
 - `test_filter.py` (logic), `test_widgets.py` (card + flow layout), `test_home.py`, `test_app.py` (navigation, entry point, and a `python -m pdfdesk.gui` smoke run in a subprocess).
 - 3b: `test_option_widgets.py` (each option kind; a form for every registered tool), `test_file_list.py` (filtering, reordering, a synthetic `QDropEvent`), `test_output_picker.py`, `test_tool_page.py` (when Run is allowed; a page for every registered tool), `test_run.py` (each of the 6 tools end to end through the GUI, replace prompt, user errors and bugs). Dialogs are never opened in tests: `QFileDialog.*` and `messages.show_error` / `confirm_overwrite` are monkeypatched.
+- 3c: `test_worker.py` (progress, results, user errors, bugs as `ToolCrashed`, a dying child, cancel with no leftover files, the `quit` regression), `test_result_bar.py` (Open / Show in folder, when the bar hides, `compatible_tools`, the Use in menu), plus running/Cancel/"Stop?" tests in `test_run.py` and close/Use in tests in `test_app.py`. Fixtures in `tests/gui/conftest.py`: `dialogs` (records `show_error`, `confirm_overwrite`, `confirm_stop`), `slow_tool` (reports "Half way" until `slow_tool.release.set()`), and the autouse `desktop_calls` (no test ever opens a real app or file manager). Each GUI run starts a process, so `tests/gui` takes ~8 s.
 - `tests/test_core_no_qt.py` imports all of `pdfdesk.core` and `pdfdesk.cli` in a fresh process and fails if PySide6 or `pdfdesk.gui` got loaded.
 - To see the layout without a display: render a widget with `QWidget.grab().save("shot.png")` under `QT_QPA_PLATFORM=offscreen` and look at the PNG.
 
@@ -82,3 +107,7 @@ Page layout, top to bottom: header → **Files** → **Options** (only if the to
 - **G13 Output:** a pre-filled field that follows the inputs until the user edits it, plus Change…. The replace question is asked once, at Run.
 - **G14 Validation:** inline as you type, with the CLI's messages; Run stays disabled until fixed. A blank required field isn't shown in red until it's touched (the status line still says what's missing).
 - **G15 Reopening a tool:** the same tool keeps its files and options (Esc goes back even while typing in a field); a different tool starts fresh.
+- **G16 Worker (3c, replaces G12's "worker thread"):** each run happens in a `spawn` child process, relayed by a QThread; one run at a time. Cancel stays cooperative (D6), with no hard kill, so `safe_output` always cleans up.
+- **G17 Result:** a bar above the Run row; the form stays visible; any change hides the bar.
+- **G18 Leaving while running:** Back/Esc/Alt+Left and closing the window ask "Stop <tool>?" (default No); Yes cancels and leaves once the run has stopped. The form is locked during a run.
+- **G19 Use in:** a menu of only the tools whose input kind and count fit the output; picking one opens it with the files loaded (the same tool keeps its options).

@@ -4,9 +4,10 @@ Everything on it is generated from the tool's registry metadata (`ToolSpec`):
 the file list from `spec.inputs`, the form from `spec.options`, the output
 field from `spec.output`. No tool has page code of its own.
 
-Run calls `runner.run_tool` (the same path as the CLI) on a background thread
+Run calls `runner.run_tool` (the same path as the CLI) in a worker process
 through `worker.ToolWorker`, so the window stays responsive: a progress bar
 follows the tool's progress reports, and Cancel stops it at the next one.
+After a successful run the result bar offers Open, Show in folder and Use in.
 """
 
 from __future__ import annotations

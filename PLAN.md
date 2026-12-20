@@ -73,7 +73,7 @@ pdfdesk/
 │       ├── home.py         # grid of tool cards, category filter, search
 │       ├── tool_page.py    # generic page: drop files → options → Run → result
 │       ├── widgets/        # thumbnail grid, page picker, signature pad, viewer
-│       └── worker.py       # runs tools in a background thread with progress
+│       └── worker.py       # runs tools in a worker process with progress
 └── tests/
     ├── conftest.py         # makes sample PDFs/images on the fly
     └── test_*.py
@@ -168,7 +168,8 @@ Chain tools into saved recipes (e.g. "Scan → OCR → Compress → Protect"), b
 - [ ] Phase 3: GUI shell (design in `docs/gui-design.md`)
   - [x] 3a: main window, home grid (category chips + search), placeholder tool page, `pdfdesk-gui` / `python -m pdfdesk.gui`, pytest-qt (329 tests pass)
   - [x] 3b: generic tool page (files with drag-and-drop, options form, output, Run); all 6 tools run from the GUI (411 tests pass)
-  - [ ] 3c: worker + result screen · [ ] 3d: light/dark theme · [ ] 3e: polish
+  - [x] 3c: tools run in a worker process with progress bar and Cancel; "Stop?" on Back/close; result bar with Open, Show in folder, Use in (461 tests pass)
+  - [ ] 3d: light/dark theme · [ ] 3e: polish
 - [ ] Phase 4: `/newtool` skill + 7 tools
 - [ ] Phase 5: Conversions + OCR
 - [ ] Phase 6: Visual tools

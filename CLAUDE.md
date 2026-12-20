@@ -24,7 +24,7 @@ External programs used by some tools (installed via apt, not pip): Ghostscript, 
 **Engine and GUI are strictly separate.**
 - `src/pdfdesk/core/`: every tool is a plain function with **no Qt/GUI imports**, runnable from the CLI and testable with pytest. Modules are grouped by category (`organize`, `optimize`, `convert_to`, `convert_from`, `edit`, `security`).
 - `core/registry.py`: a `@tool(...)` decorator registers each function with metadata (name, category, input kind, output kind, options). The CLI and the GUI are both **generated from this registry**, so adding a tool should mean writing one decorated function plus tests, with no per-tool GUI code.
-- `src/pdfdesk/gui/`: PySide6 only. A generic `tool_page` builds its form from registry metadata; `worker.py` runs tools in a background thread, reporting through the tool's `progress` callback.
+- `src/pdfdesk/gui/`: PySide6 only. A generic `tool_page` builds its form from registry metadata; `worker.py` runs each tool in a child process (`core/process.py`; a thread would let PyMuPDF's GIL freeze the window), relayed by a QThread, reporting through the tool's `progress` callback. Tool functions must therefore be importable (no lambdas/closures; GUI test fakes live in `tests/gui/fake_tools.py`).
 
 Tool contract (all tools follow it):
 ```python

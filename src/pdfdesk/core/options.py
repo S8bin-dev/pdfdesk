@@ -28,6 +28,11 @@ class _Required:
     def __repr__(self) -> str:
         return "REQUIRED"
 
+    def __reduce__(self) -> str:
+        # Pickle by name, so a spec sent to a worker process still has
+        # `default is REQUIRED` (a copy of the object would not be).
+        return "REQUIRED"
+
 
 REQUIRED: Any = _Required()
 

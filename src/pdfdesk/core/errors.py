@@ -19,6 +19,20 @@ class PdfDeskError(Exception):
     def __str__(self) -> str:
         return self.message
 
+    def __reduce__(self):
+        # Errors travel from the GUI's worker process to the GUI by pickle. The
+        # default rebuilds with cls(*args), which fails for subclasses with
+        # required keyword arguments (MissingDependency's `program`), so rebuild
+        # without calling __init__ and restore every attribute.
+        return (_rebuild, (type(self), self.args, self.__dict__.copy()))
+
+
+def _rebuild(cls: type[PdfDeskError], args: tuple, state: dict) -> PdfDeskError:
+    exc = cls.__new__(cls)
+    Exception.__init__(exc, *args)
+    exc.__dict__.update(state)
+    return exc
+
 
 class InputError(PdfDeskError):
     """Missing file, wrong type, not really a PDF, wrong count, corrupt."""

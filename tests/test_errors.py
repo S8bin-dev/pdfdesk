@@ -1,3 +1,5 @@
+import pickle
+
 import pytest
 
 from pdfdesk.core.errors import (
@@ -51,3 +53,21 @@ def test_missing_dependency_and_external_tool_error_fields():
 
 def test_tool_cancelled_default_message():
     assert str(ToolCancelled()) == "Cancelled."
+
+
+@pytest.mark.parametrize("exc", [
+    InputError("Bad file.", hint="Pick another."),
+    PasswordRequired("Locked."),
+    OptionError("Bad pages.", option="pages", hint="Use 1-3."),
+    OutputError("Exists."),
+    MissingDependency("No Ghostscript.", program="gs", hint="apt install ghostscript"),
+    ExternalToolError("gs failed.", program="gs", returncode=1, stderr_tail="oops"),
+    ToolCancelled(),
+], ids=lambda e: type(e).__name__)
+def test_errors_survive_pickling(exc):
+    """The GUI runs tools in a worker process and gets errors back by pickle."""
+    copy = pickle.loads(pickle.dumps(exc))
+    assert type(copy) is type(exc)
+    assert copy.__dict__ == exc.__dict__            # message, hint, option, program, …
+    assert str(copy) == str(exc)
+    assert copy.args == exc.args

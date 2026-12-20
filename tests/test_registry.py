@@ -1,3 +1,4 @@
+import pickle
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -241,3 +242,10 @@ def test_load_tools_is_idempotent():
 
 def test_clean_registry_restores(clean_registry):
     assert registry._REGISTRY == {}
+
+
+def test_every_registered_tool_survives_pickling():
+    """The GUI sends the ToolSpec to a worker process by pickle."""
+    load_tools()
+    for spec in all_tools():
+        assert pickle.loads(pickle.dumps(spec)) == spec, spec.id

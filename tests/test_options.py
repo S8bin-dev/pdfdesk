@@ -1,3 +1,4 @@
+import pickle
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -147,3 +148,10 @@ def test_markers_are_keyword_only():
     with pytest.raises(TypeError):
         Number(0, 270)  # type: ignore[misc]
     assert Option().label is None
+
+
+def test_required_survives_pickling():
+    """Specs go to the GUI's worker process by pickle; `is REQUIRED` must still hold."""
+    assert pickle.loads(pickle.dumps(REQUIRED)) is REQUIRED
+    spec = OptionSpec.from_hint("pages", PageSpec)
+    assert pickle.loads(pickle.dumps(spec)).required

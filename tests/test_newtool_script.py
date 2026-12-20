@@ -1,0 +1,69 @@
+"""scripts/newtool.py: the scaffold behind the /newtool skill (run on a copy of the repo)."""
+
+from __future__ import annotations
+
+import importlib.util
+import shutil
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("newtool", ROOT / "scripts" / "newtool.py")
+newtool = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(newtool)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """Just enough of the repo for the scaffold: core/registry.py and tests/."""
+    core = tmp_path / "src" / "pdfdesk" / "core"
+    core.mkdir(parents=True)
+    shutil.copy(ROOT / "src" / "pdfdesk" / "core" / "registry.py", core / "registry.py")
+    (tmp_path / "tests").mkdir()
+    return tmp_path
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("Compress PDF", "compress"), ("Add Page Numbers", "add-page-numbers"),
+    ("PDF to Word", "pdf-to-word"), ("Unlock PDF", "unlock"),
+])
+def test_slug(name, expected):
+    assert newtool.slug(name) == expected
+
+
+def test_scaffold_a_new_module(repo):
+    module, registry, tests = newtool.scaffold("Shrink PDF", "optimize", root=repo)
+    source = module.read_text()
+    compile(source, str(module), "exec")
+    assert '@tool(name="Shrink PDF", category="Optimize", inputs="pdf", output="pdf")' in source
+    assert "def shrink(src: Path, output: Path" in source
+    assert '    "pdfdesk.core.optimize",\n)' in registry.read_text()
+    test_source = tests.read_text()
+    compile(test_source, str(tests), "exec")
+    assert "def test_shrink_is_registered" in test_source
+    assert 'cli.main(["shrink", str(sample_pdf)])' in test_source
+
+
+def test_second_tool_appends_and_registers_once(repo):
+    newtool.scaffold("Shrink PDF", "optimize", root=repo)
+    module, registry, tests = newtool.scaffold("Squash PDF", "optimize", root=repo)
+    assert module.read_text().count("from pdfdesk.core.registry import tool") == 1
+    assert "def squash(" in module.read_text() and "def shrink(" in module.read_text()
+    assert registry.read_text().count('"pdfdesk.core.optimize"') == 1
+    assert tests.read_text().count("import pytest") == 1
+
+
+def test_existing_module_is_registered_already(repo):
+    _, registry, _ = newtool.scaffold("Tilt PDF", "edit", root=repo)
+    assert registry.read_text().count('"pdfdesk.core.edit"') == 1
+
+
+def test_refuses_a_duplicate_and_multi_file_inputs(repo):
+    newtool.scaffold("Shrink PDF", "optimize", root=repo)
+    with pytest.raises(SystemExit, match="already defines shrink"):
+        newtool.scaffold("Shrink PDF", "optimize", root=repo)
+    with pytest.raises(SystemExit, match="single-input"):
+        newtool.scaffold("Join PDF", "organize", inputs="pdf{2,}", root=repo)
+    with pytest.raises(SystemExit, match="Unknown module"):
+        newtool.scaffold("Thing", "misc", root=repo)

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import pikepdf
 import pymupdf
 import pytest
 
 from pdfdesk import cli
-from pdfdesk.core.convert_from import pdf_to_images
-from pdfdesk.core.errors import OptionError, ToolCancelled
+from pdfdesk.core.convert_from import (pdf_to_excel, pdf_to_images, pdf_to_markdown,
+                                       pdf_to_pdfa, pdf_to_powerpoint, pdf_to_word)
+from pdfdesk.core.errors import InputError, OptionError, ToolCancelled
+from tests.helpers import page_texts, requires_program
 from pdfdesk.core.pages import PageSpec
 from pdfdesk.core.registry import get_tool
 from pdfdesk.core.runner import run_tool
@@ -99,3 +102,184 @@ def test_from_the_cli(sample_pdf):
                      "--dpi", "100", "--pages", "2-"]) == 0
     folder = sample_pdf.with_name("sample-pdf-to-images")
     assert sorted(p.name for p in folder.iterdir()) == ["sample-002.jpg", "sample-003.jpg"]
+
+
+# ---- a report with a heading and a ruled table ----------------------------------
+
+TABLE = [["Fruit", "Count", "Price"], ["Apples", "12", "1,234.50"], ["Pears", "7", "0.99"],
+         ["Plums", "007", "n/a"]]
+
+
+@pytest.fixture
+def report_pdf(tmp_path):
+    """Page 1: a title, a sentence and a ruled 4×3 table. Page 2: one line of text."""
+    path = tmp_path / "report.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((72, 72), "Annual Report", fontsize=24)
+        page.insert_text((72, 110), "Numbers for the year.", fontsize=11)
+        for r, row in enumerate(TABLE):
+            for c, text in enumerate(row):
+                cell = pymupdf.Rect(72 + c * 110, 150 + r * 22, 182 + c * 110, 172 + r * 22)
+                page.draw_rect(cell, color=(0, 0, 0), width=0.8)
+                page.insert_text((cell.x0 + 5, cell.y1 - 7), text, fontsize=10)
+        doc.new_page().insert_text((72, 72), "Closing words.", fontsize=11)
+        doc.save(path)
+    return path
+
+
+# ---- PDF → Markdown -----------------------------------------------------------------
+
+def test_pdf_to_markdown(report_pdf, tmp_path, progress_log, capsys):
+    out = pdf_to_markdown(report_pdf, tmp_path / "report.md", progress=progress_log)
+    progress_log.assert_sane()
+    text = out.read_text(encoding="utf-8")
+    assert "Annual Report" in text and "Closing words." in text
+    assert "|Fruit|Count|Price|" in text.replace(" ", "")      # a Markdown table
+    assert text.index("Annual Report") < text.index("Closing words.")
+
+
+def test_pdf_to_markdown_some_pages(report_pdf, tmp_path):
+    text = pdf_to_markdown(report_pdf, tmp_path / "out.md",
+                           pages=PageSpec.parse("2")).read_text()
+    assert "Closing words." in text and "Annual Report" not in text
+
+
+def test_pdf_to_markdown_from_the_cli(report_pdf):
+    assert cli.main(["pdf-to-markdown", str(report_pdf)]) == 0
+    assert "Annual Report" in report_pdf.with_name("report-pdf-to-markdown.md").read_text()
+
+
+def test_pdf_to_markdown_cancelled_leaves_no_output(report_pdf, tmp_path, cancel_after):
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        pdf_to_markdown(report_pdf, tmp_path / "out.md", progress=cancel_after(1))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+# ---- PDF → PDF/A ----------------------------------------------------------------------
+
+gs = requires_program("gs")
+
+
+@gs
+@pytest.mark.parametrize("version", ["1b", "2b", "3b"])
+def test_pdf_to_pdfa(report_pdf, tmp_path, version):
+    out = pdf_to_pdfa(report_pdf, tmp_path / "archive.pdf", standard=version)
+    with pikepdf.open(out) as pdf:
+        meta = pdf.open_metadata()
+        assert meta.get("pdfaid:part") == version[0]
+        assert meta.get("pdfaid:conformance") == "B"
+        intents = pdf.Root.OutputIntents
+        assert len(intents) == 1 and "/DestOutputProfile" in intents[0]
+    assert "Annual Report" in page_texts(out)[0]
+
+
+@gs
+def test_pdf_to_pdfa_cancelled_leaves_no_output(report_pdf, tmp_path, cancel_after):
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        pdf_to_pdfa(report_pdf, tmp_path / "out.pdf", progress=cancel_after(2))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+@gs
+def test_pdf_to_pdfa_from_the_cli(report_pdf):
+    assert cli.main(["pdf-to-pdfa", str(report_pdf)]) == 0
+    assert report_pdf.with_name("report-pdf-to-pdfa.pdf").exists()
+
+
+# ---- PDF → Excel -------------------------------------------------------------------------
+
+def test_pdf_to_excel(report_pdf, tmp_path, progress_log):
+    openpyxl = pytest.importorskip("openpyxl")
+    out = pdf_to_excel(report_pdf, tmp_path / "tables.xlsx", progress=progress_log)
+    progress_log.assert_sane()
+    book = openpyxl.load_workbook(out)
+    assert book.sheetnames == ["Page 1 table 1"]
+    rows = [list(row) for row in book.active.iter_rows(values_only=True)]
+    assert rows == [["Fruit", "Count", "Price"], ["Apples", 12, 1234.5], ["Pears", 7, 0.99],
+                    ["Plums", "007", "n/a"]]          # "007" stays text: leading zeros matter
+
+
+def test_pdf_to_excel_without_tables(sample_pdf, tmp_path):
+    with pytest.raises(InputError, match="No tables were found"):
+        pdf_to_excel(sample_pdf, tmp_path / "out.xlsx")
+    assert not (tmp_path / "out.xlsx").exists()
+
+
+def test_pdf_to_excel_output_name(report_pdf):
+    assert cli.main(["pdf-to-excel", str(report_pdf)]) == 0
+    assert report_pdf.with_name("report-pdf-to-excel.xlsx").exists()
+
+
+# ---- PDF → PowerPoint ----------------------------------------------------------------------
+
+def test_pdf_to_powerpoint(report_pdf, tmp_path, progress_log):
+    pptx = pytest.importorskip("pptx")
+    out = pdf_to_powerpoint(report_pdf, tmp_path / "deck.pptx", dpi=72, progress=progress_log)
+    progress_log.assert_sane()
+    deck = pptx.Presentation(out)
+    assert len(deck.slides) == 2
+    assert abs(deck.slide_width / deck.slide_height - 595 / 842) < 0.01   # A4 portrait
+    first = deck.slides[0]
+    assert len(first.shapes) == 1 and first.shapes[0].shape_type == 13   # a picture
+    assert "Annual Report" in first.notes_slide.notes_text_frame.text
+    assert deck.slides[1].notes_slide.notes_text_frame.text == "Closing words."
+
+
+def test_pdf_to_powerpoint_some_pages(report_pdf, tmp_path):
+    pptx = pytest.importorskip("pptx")
+    out = pdf_to_powerpoint(report_pdf, tmp_path / "deck.pptx", pages=PageSpec.parse("2"))
+    assert len(pptx.Presentation(out).slides) == 1
+
+
+# ---- PDF → Word ------------------------------------------------------------------------------
+
+def _docx_text(path):
+    docx = pytest.importorskip("docx")
+    document = docx.Document(path)
+    cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
+    return " ".join([p.text for p in document.paragraphs] + cells)
+
+
+def test_pdf_to_word(report_pdf, tmp_path, progress_log, capsys):
+    out = pdf_to_word(report_pdf, tmp_path / "report.docx", progress=progress_log)
+    progress_log.assert_sane()
+    text = _docx_text(out)
+    assert "Annual Report" in text and "Closing words." in text and "Apples" in text
+    captured = capsys.readouterr()
+    assert "[INFO]" not in captured.out + captured.err             # pdf2docx kept quiet
+
+
+def test_pdf_to_word_some_pages(report_pdf, tmp_path):
+    text = _docx_text(pdf_to_word(report_pdf, tmp_path / "out.docx", pages=PageSpec.parse("2")))
+    assert "Closing words." in text and "Annual Report" not in text
+
+
+def test_pdf_to_word_cancelled_leaves_no_output(report_pdf, tmp_path, cancel_after):
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        pdf_to_word(report_pdf, tmp_path / "out.docx", progress=cancel_after(2))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_pdf_to_word_restores_logging(report_pdf, tmp_path):
+    import logging
+    root = logging.getLogger()
+    before = root.level, list(root.handlers)
+    pdf_to_word(report_pdf, tmp_path / "out.docx")
+    assert (root.level, list(root.handlers)) == before
+
+
+def test_pdf_to_word_from_the_cli(report_pdf):
+    assert cli.main(["pdf-to-word", str(report_pdf)]) == 0
+    assert "Annual Report" in _docx_text(report_pdf.with_name("report-pdf-to-word.docx"))
+
+
+def test_new_conversions_are_registered():
+    expected = {"pdf-to-markdown": "markdown", "pdf-to-pdfa": "pdf", "pdf-to-excel": "xlsx",
+                "pdf-to-powerpoint": "pptx", "pdf-to-word": "docx"}
+    for tool_id, kind in expected.items():
+        spec = get_tool(tool_id)
+        assert (spec.category, spec.output.kind) == ("Convert from PDF", kind)

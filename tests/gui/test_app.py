@@ -14,6 +14,8 @@ from PySide6.QtCore import Qt  # noqa: E402
 from pdfdesk.core.registry import all_tools  # noqa: E402
 from pdfdesk.gui.app import APP_NAME, MainWindow, build_main_window  # noqa: E402
 
+TIMEOUT = 10_000          # ms
+
 
 @pytest.fixture
 def window(qtbot, fake_tools):
@@ -82,6 +84,58 @@ def test_open_another_tool_after_back(qtbot, window):
     window.tool_page.back_requested.emit()
     qtbot.mouseClick(window.home.cards["rotate"], Qt.MouseButton.LeftButton)
     assert window.tool_page.title.text() == "Rotate PDF"
+
+
+# ---- closing the window --------------------------------------------------
+
+@pytest.fixture
+def running_window(qtbot, fake_tools, slow_tool, sample_pdf, dialogs):
+    """A shown window whose tool page is running the slow tool.
+
+    Each test must let the run end: pytest-qt closes and deletes the window
+    *before* fixture teardown, and a deleted page never hears its thread stop.
+    The teardown only makes sure no thread outlives the test."""
+    win = MainWindow([*fake_tools, slow_tool.spec])
+    qtbot.addWidget(win)
+    win.show()
+    win.open_tool("slow")
+    win.tool_page.files.add_paths([sample_pdf])
+    with qtbot.waitSignal(win.tool_page.run_started, timeout=TIMEOUT):
+        win.tool_page.run()
+    thread = win.tool_page._thread
+    yield win
+    slow_tool.release.set()
+    assert thread.wait(TIMEOUT)
+
+
+def test_close_when_idle_does_not_ask(qtbot, window, dialogs):
+    assert window.close()
+    assert dialogs.stops == []
+
+
+def test_close_while_running_and_no_stays_open(qtbot, running_window, dialogs, slow_tool,
+                                               tmp_path):
+    dialogs.stop = False
+    assert running_window.close() is False
+    assert dialogs.stops == ["Slow"]
+    assert running_window.isVisible()
+    assert running_window.tool_page.is_running()
+    with qtbot.waitSignal(running_window.tool_page.run_done, timeout=TIMEOUT):
+        slow_tool.release.set()                     # the run goes on and finishes
+    assert (tmp_path / "sample-slow.pdf").exists()
+    assert running_window.isVisible()
+
+
+def test_close_while_running_and_yes_cancels_then_closes(qtbot, running_window, dialogs,
+                                                         sample_pdf, tmp_path):
+    page = running_window.tool_page
+    with qtbot.waitSignal(page.run_done, timeout=TIMEOUT):
+        assert running_window.close() is False      # not yet: waits for the thread
+        assert running_window.isVisible()
+    qtbot.waitUntil(lambda: not running_window.isVisible(), timeout=TIMEOUT)
+    assert dialogs.stops == ["Slow"]
+    assert not page.is_running()
+    assert sorted(tmp_path.iterdir()) == [sample_pdf]       # nothing saved
 
 
 def test_build_main_window_uses_the_registry(qtbot):

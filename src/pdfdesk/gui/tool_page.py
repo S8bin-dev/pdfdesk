@@ -11,6 +11,7 @@ follows the tool's progress reports, and Cancel stops it at the next one.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -88,12 +89,13 @@ class ToolPage(QWidget):
         self._outcome: ToolResult | Exception | None = None
         self._run_inputs: list[Path] = []
         self._run_output: Path | None = None
+        self._after_run: Callable[[], object] | None = None    # see stop_then()
 
         self.back_button = QPushButton("\u2190  All tools")
         self.back_button.setObjectName("backButton")
         self.back_button.setToolTip("Back to all tools (Esc)")
         self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.back_button.clicked.connect(self.back_requested)
+        self.back_button.clicked.connect(self.request_back)
 
         self.category = QLabel()
         self.category.setObjectName("toolCategory")
@@ -153,7 +155,7 @@ class ToolPage(QWidget):
         page.addLayout(bottom)
 
         for keys in (QKeySequence(Qt.Key.Key_Escape), QKeySequence(QKeySequence.StandardKey.Back)):
-            QShortcut(keys, self, self.back_requested.emit)
+            QShortcut(keys, self, self.request_back)
         QShortcut(QKeySequence("Ctrl+Return"), self, self.run)
 
     # ---- building ----
@@ -256,6 +258,28 @@ class ToolPage(QWidget):
         self.run_started.emit()
         return True
 
+    def request_back(self) -> None:
+        """Back button, Esc, Alt+Left: leave now, or (while running) ask first."""
+        if self.is_running():
+            self.stop_then(self.back_requested.emit)
+        else:
+            self.back_requested.emit()
+
+    def stop_then(self, action: Callable[[], object]) -> bool:
+        """While a tool runs: ask "Stop?"; on Yes cancel it and call `action` once
+        its thread has stopped (after `run_done`). Returns False if the user said
+        No. Already stopping (Cancel was pressed, or asked before): no question."""
+        if self._after_run is not None:
+            return True
+        if self._worker is not None and self._worker.is_cancelled():
+            self._after_run = action
+            return True
+        if not messages.confirm_stop(self, self.spec.name):
+            return False
+        self._after_run = action
+        self.cancel()
+        return True
+
     def cancel(self) -> None:
         """Stop the running tool at its next progress report; nothing is saved."""
         if self._worker is not None and not self._worker.is_cancelled():
@@ -311,6 +335,9 @@ class ToolPage(QWidget):
                 self.form.show_error(outcome.option, outcome.message)
             messages.show_error(self, outcome)
         self.run_done.emit(result)
+        after, self._after_run = self._after_run, None
+        if after is not None:
+            after()                                 # leave (Back) or close the window
 
     def _describe(self, result: ToolResult, output: Path) -> str:
         seconds = f"{result.seconds:.1f} s"

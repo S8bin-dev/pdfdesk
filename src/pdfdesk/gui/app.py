@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Sequence
 
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget, QWidget
 
 from pdfdesk.core.registry import ToolSpec, all_tools, load_tools
@@ -46,6 +47,15 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.tool_page)
         self.setWindowTitle(f"{spec.name} \u2014 {APP_NAME}")
         self.tool_page.back_button.setFocus()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """While a tool runs, ask first. On Yes, cancel it and close once its
+        thread has stopped, so the GUI never blocks waiting for it."""
+        if self.tool_page.is_running():
+            event.ignore()
+            self.tool_page.stop_then(self.close)
+            return
+        super().closeEvent(event)
 
     def show_home(self) -> None:
         self.stack.setCurrentWidget(self.home)

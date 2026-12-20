@@ -1,4 +1,4 @@
-"""Dialogs shared by the tool pages: errors and the "replace?" question.
+"""Dialogs shared by the tool pages: errors and the "replace?" and "stop?" questions.
 
 Errors follow the engine's rule (docs/engine-design.md §4): a PdfDeskError is
 something the user can fix, shown as its message + hint; any other exception
@@ -33,6 +33,16 @@ def error_box(parent: QWidget | None, exc: BaseException) -> QMessageBox:
 
 def show_error(parent: QWidget | None, exc: BaseException) -> None:
     error_box(parent, exc).exec()
+
+
+def confirm_stop(parent: QWidget | None, tool_name: str) -> bool:
+    """Ask before leaving a tool that is still running (Back or closing the window)."""
+    answer = QMessageBox.question(
+        parent, "Stop?",
+        f"{tool_name} is still running.\nStop it? Nothing will be saved.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No)
+    return answer == QMessageBox.StandardButton.Yes
 
 
 def confirm_overwrite(parent: QWidget | None, path: Path, is_dir: bool) -> bool:

@@ -25,6 +25,7 @@ from pdfdesk.core.registry import ToolSpec
 from pdfdesk.core.runner import ToolResult, default_output
 from pdfdesk.gui import messages, theme
 from pdfdesk.gui.option_widgets import OptionForm
+from pdfdesk.gui.visual import VisualEditor, editor_for
 from pdfdesk.gui.widgets.file_list import FileList, local_paths
 from pdfdesk.gui.widgets.menu_button import MenuButton
 from pdfdesk.gui.widgets.output_picker import OutputPicker
@@ -87,6 +88,7 @@ class ToolPage(QWidget):
         self.spec: ToolSpec | None = None
         self.files: FileList | None = None
         self.form: OptionForm | None = None
+        self.editor: VisualEditor | None = None
         self.output: OutputPicker | None = None
         self._last_result = ""          # "Cancelled." after a cancelled run
         self.result_bar = ResultBar(tools)   # "Saved …" + Open / Show in folder / Use in
@@ -197,12 +199,15 @@ class ToolPage(QWidget):
         column.setContentsMargins(0, 0, 8, 0)
         column.setSpacing(22)
         column.addWidget(_section("Files", self.files))
-        if spec.options:
-            self.form = OptionForm(spec.options)
+        self.form = OptionForm(spec.options) if spec.options else None
+        # A visual editor (if the tool has one) fills in the options for you (V2).
+        self.editor = editor_for(spec.id, self.form)
+        if self.editor is not None:
+            self.files.files_changed.connect(lambda: self.editor.load(self.files.paths()))
+            column.addWidget(_section(self.editor.title, self.editor))
+        if self.form is not None:
             self.form.changed.connect(self._edited)
             column.addWidget(_section("Options", self.form))
-        else:
-            self.form = None
         column.addWidget(_section("Save to", self.output))
         column.addStretch(1)
 

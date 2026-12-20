@@ -60,6 +60,28 @@ def test_second_tool_appends_and_registers_once(repo):
     assert tests.read_text().count("import pytest") == 1
 
 
+def test_existing_module_gets_the_imports_the_stub_needs(repo):
+    # Like convert_to.py: imports safe_output but not open_pdf, which the stub uses.
+    module = repo / "src" / "pdfdesk" / "core" / "convert_to.py"
+    module.write_text('"""Convert to PDF tools."""\n\nfrom __future__ import annotations\n\n'
+                      "import shutil\nfrom pathlib import Path\n\n"
+                      "from pdfdesk.core.files import safe_output\n"
+                      "from pdfdesk.core.progress import (ProgressFn,\n"
+                      "                                   noop_progress)\n"
+                      "from pdfdesk.core.registry import tool\n\n\nX = 1\n")
+    newtool.scaffold("Tint PDF", "convert_to", root=repo)
+    source = module.read_text()
+    compile(source, str(module), "exec")
+    assert source.count("from pdfdesk.core.files import open_pdf\n") == 1
+    for name in ("Path", "safe_output", "ProgressFn", "noop_progress", "tool"):
+        assert len(re.findall(rf"\b{name}\b(?=[,)\n])", source.split("X = 1")[0])) == 1
+    assert source.index("import open_pdf") < source.index("X = 1")
+    namespace: dict = {}
+    exec(compile(source.replace("@tool(", "@(lambda **kw: lambda f: f)("), "m", "exec"),
+         namespace)
+    assert "tint" in namespace and "open_pdf" in namespace
+
+
 def test_existing_module_is_registered_already(repo):
     _, registry, _ = newtool.scaffold("Tilt PDF", "edit", root=repo)
     assert registry.read_text().count('"pdfdesk.core.edit"') == 1

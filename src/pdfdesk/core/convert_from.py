@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pdfdesk.core.errors import InputError, OptionError, ToolCancelled
-from pdfdesk.core.external import run_external
+from pdfdesk.core.external import check_written, gs_output, run_external
 from pdfdesk.core.files import open_pdf, safe_output, safe_output_dir
 from pdfdesk.core.options import Number, Option
 from pdfdesk.core.pages import ALL, PageSpec
@@ -138,26 +138,31 @@ def pdf_to_pdfa(src: Path, output: Path, *,
         run_external(["gs", "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
                       f"--permit-file-read={icc}", f"-dPDFA={standard[0]}",
                       "-dPDFACompatibilityPolicy=1", "-sColorConversionStrategy=RGB",
-                      "-sDEVICE=pdfwrite", f"-sOutputFile={tmp}", str(definitions), str(src)],
+                      "-sDEVICE=pdfwrite", gs_output(tmp), str(definitions), str(src)],
                      timeout=900, progress=progress, message="Converting to PDF/A…")
+        check_written(tmp, "gs")
         progress(1, 1, "Converted")
     return output
 
 
 # ---- PDF → Excel (PyMuPDF's table finder + openpyxl) ---------------------------------
 
-_NUMBER = re.compile(r"-?\d+(\.\d+)?")
+# A plain number, optionally with proper thousands groups: 12, -7, 0.99, 1,234.50.
+# "3,5" (a decimal comma) or "10,20" stay text: guessing would corrupt them.
+_NUMBER = re.compile(r"-?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?")
 
 
 def _cell_value(text: str | None) -> str | int | float | None:
-    """Table cell text → a number when it plainly is one ("1,234.50" → 1234.5)."""
+    """Table cell text → a number when it plainly is one ("1,234.50" → 1234.5).
+    Leading zeros ("007") stay text: they matter in codes and IDs."""
     if text is None:
         return None
     text = text.strip()
-    plain = text.replace(",", "")
-    if _NUMBER.fullmatch(plain) and not (len(plain) > 1 and plain.lstrip("-").startswith("0")
-                                         and "." not in plain):
-        return float(plain) if "." in plain else int(plain)
+    if _NUMBER.fullmatch(text):
+        plain = text.replace(",", "")
+        digits = plain.lstrip("-").split(".")[0]
+        if not (len(digits) > 1 and digits.startswith("0")):
+            return float(plain) if "." in plain else int(plain)
     return text or None
 
 
@@ -181,6 +186,11 @@ def pdf_to_excel(src: Path, output: Path, *,
                 for row in table.extract():
                     values = [_cell_value(cell) for cell in row]
                     sheet.append(values)
+                    for cell in sheet[sheet.max_row]:
+                        # openpyxl makes any "=…" string a formula: text from a PDF
+                        # must stay text (and never run as a formula in Excel).
+                        if isinstance(cell.value, str) and cell.value.startswith("="):
+                            cell.data_type = "s"
                     for c, value in enumerate(values, start=1):
                         widths[c] = max(widths.get(c, 0), len(str(value or "")))
                 for c, width in widths.items():
@@ -198,6 +208,18 @@ def pdf_to_excel(src: Path, output: Path, *,
 # ---- PDF → PowerPoint (python-pptx) ------------------------------------------------------
 
 EMU_PER_POINT = 12700
+SLIDE_MIN, SLIDE_MAX = 914_400, 51_206_400        # PowerPoint allows 1 to 56 inches
+
+
+def slide_size(width: float, height: float) -> tuple[int, int]:
+    """(width, height) in EMU, scaled (shape kept) into PowerPoint's limits; a shape
+    too extreme for both limits is clamped, so PowerPoint can still open the file."""
+    scale = 1.0
+    if max(width, height) > SLIDE_MAX:
+        scale = SLIDE_MAX / max(width, height)
+    elif min(width, height) < SLIDE_MIN:
+        scale = SLIDE_MIN / min(width, height)
+    return tuple(round(min(SLIDE_MAX, max(SLIDE_MIN, v * scale))) for v in (width, height))
 
 
 @tool(name="PDF to PowerPoint", category="Convert from PDF", inputs="pdf", output="pptx")
@@ -216,8 +238,8 @@ def pdf_to_powerpoint(src: Path, output: Path, *,
     with open_pdf(src) as doc:
         chosen = _resolve(pages, doc.page_count)
         first = doc[chosen[0]].rect
-        deck.slide_width = Emu(round(first.width * EMU_PER_POINT))
-        deck.slide_height = Emu(round(first.height * EMU_PER_POINT))
+        width, height = slide_size(first.width * EMU_PER_POINT, first.height * EMU_PER_POINT)
+        deck.slide_width, deck.slide_height = Emu(width), Emu(height)
         blank = deck.slide_layouts[6]
         for i, index in enumerate(chosen):
             page = doc[index]
@@ -308,6 +330,9 @@ def pdf_to_word(src: Path, output: Path, *,
                 converter.convert(str(tmp), pages=chosen)
         except _StopConversion:
             raise handler.cancelled from None
+        except Exception as exc:          # pdf2docx's own failures on unusual PDFs
+            raise InputError(f"PDF to Word couldn't convert {Path(src).name}: {exc}",
+                             hint="Try fewer pages, or PDF to Markdown for the text.") from exc
         finally:
             converter.close()
         steps = 2 * len(chosen)                       # read + write, per page

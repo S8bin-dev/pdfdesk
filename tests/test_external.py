@@ -18,6 +18,21 @@ from pdfdesk.core.external import require_program, run_external
 PY = sys.executable
 
 
+def test_gs_output_escapes_percent(tmp_path):
+    assert external.gs_output(tmp_path / "a 100%d.pdf") == f"-sOutputFile={tmp_path}/a 100%%d.pdf"
+
+
+def test_check_written_refuses_an_empty_file(tmp_path):
+    empty = tmp_path / "empty.pdf"
+    empty.touch()
+    with pytest.raises(ExternalToolError, match="Ghostscript finished but wrote no output"):
+        external.check_written(empty, "gs")
+    with pytest.raises(ExternalToolError):
+        external.check_written(tmp_path / "missing.pdf", "gs")
+    empty.write_bytes(b"%PDF")
+    external.check_written(empty, "gs")                        # fine: something was written
+
+
 def test_require_program_finds_one_on_path():
     assert require_program("sh").endswith("/sh")
 

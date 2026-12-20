@@ -98,6 +98,18 @@ def test_compress_through_the_runner(sample_pdf, tmp_path):
 
 
 @gs
+@pytest.mark.parametrize("name", ["report 100%.pdf", "x%d.pdf", "%s%%.pdf"])
+def test_compress_with_percent_in_the_name(tmp_path, name):
+    # Ghostscript reads "%d" in an output name as a page pattern: it must be escaped.
+    src = photo_pdf(tmp_path, pages=1)
+    folder = tmp_path / "out"
+    folder.mkdir()
+    out = compress(src, folder / name)
+    assert [p.name for p in folder.iterdir()] == [name]       # nothing else left behind
+    assert page_texts(out) == ["Photo 1"]
+
+
+@gs
 def test_compress_from_the_cli(sample_pdf):
     assert cli.main(["compress", str(sample_pdf), "--level", "extreme"]) == 0
     assert sample_pdf.with_name("sample-compress.pdf").exists()
@@ -162,6 +174,20 @@ def test_repair_gives_up_on_hopeless_files(tmp_path):
 def test_repair_asks_for_unlock_first(make_pdf, tmp_path):
     with pytest.raises(PasswordRequired, match="protected with a password"):
         repair(make_pdf("locked.pdf", password="pw"), tmp_path / "out.pdf")
+
+
+def test_repair_keeps_permission_restrictions(sample_pdf, tmp_path):
+    # Opens without a password but forbids printing: Repair must not lift that.
+    src = tmp_path / "restricted.pdf"
+    with pikepdf.open(sample_pdf) as pdf:
+        pdf.save(src, encryption=pikepdf.Encryption(
+            owner="owner-secret", user="", allow=pikepdf.Permissions(print_highres=False,
+                                                                     print_lowres=False)))
+    out = repair(src, tmp_path / "out.pdf")
+    with pikepdf.open(out) as pdf:
+        assert pdf.is_encrypted
+        assert not pdf.allow.print_highres and not pdf.allow.print_lowres
+    assert page_texts(out) == ["Page 1", "Page 2", "Page 3"]
 
 
 def test_repair_cancelled_leaves_no_output(sample_pdf, tmp_path, cancel_after):

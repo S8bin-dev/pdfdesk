@@ -7,8 +7,9 @@ import pymupdf
 import pytest
 
 from pdfdesk import cli
-from pdfdesk.core.convert_from import (pdf_to_excel, pdf_to_images, pdf_to_markdown,
-                                       pdf_to_pdfa, pdf_to_powerpoint, pdf_to_word)
+from pdfdesk.core.convert_from import (SLIDE_MAX, SLIDE_MIN, _cell_value, pdf_to_excel,
+                                       pdf_to_images, pdf_to_markdown, pdf_to_pdfa,
+                                       pdf_to_powerpoint, pdf_to_word, slide_size)
 from pdfdesk.core.errors import InputError, OptionError, ToolCancelled
 from tests.helpers import page_texts, requires_program
 from pdfdesk.core.pages import PageSpec
@@ -110,6 +111,15 @@ TABLE = [["Fruit", "Count", "Price"], ["Apples", "12", "1,234.50"], ["Pears", "7
          ["Plums", "007", "n/a"]]
 
 
+def ruled_table(page, rows, top=150):
+    """Draw `rows` (lists of strings) as a ruled table, 110 × 22 pt cells."""
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            cell = pymupdf.Rect(72 + c * 110, top + r * 22, 182 + c * 110, top + 22 + r * 22)
+            page.draw_rect(cell, color=(0, 0, 0), width=0.8)
+            page.insert_text((cell.x0 + 5, cell.y1 - 7), text, fontsize=10)
+
+
 @pytest.fixture
 def report_pdf(tmp_path):
     """Page 1: a title, a sentence and a ruled 4×3 table. Page 2: one line of text."""
@@ -118,11 +128,7 @@ def report_pdf(tmp_path):
         page = doc.new_page()
         page.insert_text((72, 72), "Annual Report", fontsize=24)
         page.insert_text((72, 110), "Numbers for the year.", fontsize=11)
-        for r, row in enumerate(TABLE):
-            for c, text in enumerate(row):
-                cell = pymupdf.Rect(72 + c * 110, 150 + r * 22, 182 + c * 110, 172 + r * 22)
-                page.draw_rect(cell, color=(0, 0, 0), width=0.8)
-                page.insert_text((cell.x0 + 5, cell.y1 - 7), text, fontsize=10)
+        ruled_table(page, TABLE)
         doc.new_page().insert_text((72, 72), "Closing words.", fontsize=11)
         doc.save(path)
     return path
@@ -184,6 +190,13 @@ def test_pdf_to_pdfa_cancelled_leaves_no_output(report_pdf, tmp_path, cancel_aft
 
 
 @gs
+def test_pdf_to_pdfa_with_percent_in_the_name(report_pdf, tmp_path):
+    out = pdf_to_pdfa(report_pdf, tmp_path / "archive %d 100%.pdf")
+    assert "Annual Report" in page_texts(out)[0]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["archive %d 100%.pdf", "report.pdf"]
+
+
+@gs
 def test_pdf_to_pdfa_from_the_cli(report_pdf):
     assert cli.main(["pdf-to-pdfa", str(report_pdf)]) == 0
     assert report_pdf.with_name("report-pdf-to-pdfa.pdf").exists()
@@ -200,6 +213,32 @@ def test_pdf_to_excel(report_pdf, tmp_path, progress_log):
     rows = [list(row) for row in book.active.iter_rows(values_only=True)]
     assert rows == [["Fruit", "Count", "Price"], ["Apples", 12, 1234.5], ["Pears", 7, 0.99],
                     ["Plums", "007", "n/a"]]          # "007" stays text: leading zeros matter
+
+
+@pytest.mark.parametrize("text, value", [
+    ("12", 12), ("-7", -7), ("0", 0), ("0.99", 0.99), ("1,234.50", 1234.5),
+    ("1,234,567", 1234567), ("007", "007"),
+    ("3,5", "3,5"), ("10,20", "10,20"), ("1,2,3", "1,2,3"), ("12,34.5", "12,34.5"),
+    ("", None), (None, None), (" n/a ", "n/a"),
+])
+def test_excel_cell_values(text, value):
+    # Only proper thousands groups count as numbers: "3,5" may be a decimal comma.
+    assert _cell_value(text) == value
+    assert type(_cell_value(text)) is type(value)
+
+
+def test_pdf_to_excel_keeps_text_that_looks_like_a_formula(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    path = tmp_path / "sums.pdf"
+    with pymupdf.open() as doc:
+        ruled_table(doc.new_page(), [["Item", "Amount"], ["= Total", "3,5"],
+                                     ["=SUM(A1:A9)", "12"]])
+        doc.save(path)
+    out = pdf_to_excel(path, tmp_path / "sums.xlsx")
+    sheet = openpyxl.load_workbook(out).active
+    assert [[c.value for c in row] for row in sheet.iter_rows()] == [
+        ["Item", "Amount"], ["= Total", "3,5"], ["=SUM(A1:A9)", 12]]
+    assert all(c.data_type != "f" for row in sheet.iter_rows() for c in row)
 
 
 def test_pdf_to_excel_without_tables(sample_pdf, tmp_path):
@@ -234,6 +273,25 @@ def test_pdf_to_powerpoint_some_pages(report_pdf, tmp_path):
     assert len(pptx.Presentation(out).slides) == 1
 
 
+@pytest.mark.parametrize("points", [(595, 842), (5000, 2500), (36, 90), (6000, 30)])
+def test_slide_size_stays_within_powerpoint_limits(points):
+    # PowerPoint refuses slides outside 1–56 inches; the shape is kept when it can be.
+    width, height = slide_size(points[0] * 12700, points[1] * 12700)
+    assert SLIDE_MIN <= width <= SLIDE_MAX and SLIDE_MIN <= height <= SLIDE_MAX
+    if max(points) / min(points) <= 56:
+        assert abs(width / height - points[0] / points[1]) < 0.001
+
+
+def test_pdf_to_powerpoint_poster_page(tmp_path):
+    pptx = pytest.importorskip("pptx")
+    path = tmp_path / "poster.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page(width=5000, height=2500).insert_text((72, 72), "Poster")
+        doc.save(path)
+    deck = pptx.Presentation(pdf_to_powerpoint(path, tmp_path / "poster.pptx", dpi=72))
+    assert deck.slide_width == SLIDE_MAX and deck.slide_height == SLIDE_MAX // 2
+
+
 # ---- PDF → Word ------------------------------------------------------------------------------
 
 def _docx_text(path):
@@ -262,6 +320,17 @@ def test_pdf_to_word_cancelled_leaves_no_output(report_pdf, tmp_path, cancel_aft
     with pytest.raises(ToolCancelled):
         pdf_to_word(report_pdf, tmp_path / "out.docx", progress=cancel_after(2))
     assert sorted(tmp_path.iterdir()) == before
+
+
+def test_pdf_to_word_reports_its_own_failures(report_pdf, tmp_path, monkeypatch):
+    pdf2docx = pytest.importorskip("pdf2docx")
+
+    def broken(self, *args, **kwargs):
+        raise ValueError("odd page structure")
+    monkeypatch.setattr(pdf2docx.Converter, "convert", broken)
+    with pytest.raises(InputError, match="couldn't convert report.pdf: odd page structure"):
+        pdf_to_word(report_pdf, tmp_path / "out.docx")
+    assert not (tmp_path / "out.docx").exists()
 
 
 def test_pdf_to_word_restores_logging(report_pdf, tmp_path):

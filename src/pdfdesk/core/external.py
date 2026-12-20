@@ -61,6 +61,19 @@ def require_program(program: str) -> str:
     return found
 
 
+def gs_output(path: Path) -> str:
+    """Ghostscript's -sOutputFile argument for `path`. Ghostscript reads "%d" in the
+    name as a page-number pattern (and a lone "%" as an error), so "%" is doubled."""
+    return "-sOutputFile=" + str(path).replace("%", "%%")
+
+
+def check_written(path: Path, program: str) -> None:
+    """Raise ExternalToolError if `program` exited happily but wrote nothing to `path`."""
+    if not Path(path).is_file() or Path(path).stat().st_size == 0:
+        raise ExternalToolError(f"{program_name(program)} finished but wrote no output.",
+                                program=program)
+
+
 def _tail(text: str, lines: int = STDERR_TAIL_LINES) -> str:
     return "\n".join(text.strip().splitlines()[-lines:])
 

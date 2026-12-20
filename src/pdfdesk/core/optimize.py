@@ -10,7 +10,7 @@ import pikepdf
 import pymupdf
 
 from pdfdesk.core.errors import InputError, OptionError, PasswordRequired
-from pdfdesk.core.external import run_external
+from pdfdesk.core.external import check_written, gs_output, run_external
 from pdfdesk.core.files import open_pdf, safe_output
 from pdfdesk.core.options import Option, Text
 from pdfdesk.core.progress import ProgressFn, noop_progress
@@ -36,8 +36,9 @@ def compress(src: Path, output: Path, *,
         run_external(["gs", "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=pdfwrite",
                       "-dCompatibilityLevel=1.5", f"-dPDFSETTINGS={COMPRESS_PRESETS[level]}",
                       "-dDetectDuplicateImages=true", "-dCompressFonts=true",
-                      f"-sOutputFile={tmp}", str(src)],
+                      gs_output(tmp), str(src)],
                      timeout=GS_TIMEOUT, progress=progress, message="Compressing…")
+        check_written(tmp, "gs")
         if tmp.stat().st_size >= Path(src).stat().st_size:
             shutil.copyfile(src, tmp)              # already as small as it gets: keep it
         progress(1, 1, "Compressed")
@@ -54,8 +55,10 @@ def repair(src: Path, output: Path, *, progress: ProgressFn | None = None) -> Pa
             # qpdf (inside pikepdf) rebuilds a broken cross-reference table on open.
             with pikepdf.open(src) as pdf:
                 progress(1, 2, f"Rebuilt {len(pdf.pages)} pages; saving…")
+                # A permissions-only PDF opens without a password: keep its restrictions
+                # (encryption=True copies them); removing them is Unlock's job.
                 pdf.save(tmp, object_stream_mode=pikepdf.ObjectStreamMode.generate,
-                         fix_metadata_version=True)
+                         fix_metadata_version=True, encryption=pdf.is_encrypted)
         except pikepdf.PasswordError:
             raise PasswordRequired(f"{Path(src).name} is protected with a password.") from None
         except pikepdf.PdfError as first:

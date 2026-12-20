@@ -105,6 +105,29 @@ EXTENSIONS = {"pdf": ".pdf", "image": ".png", "word": ".docx", "powerpoint": ".p
               "excel": ".xlsx", "html": ".html", "markdown": ".md"}
 
 
+# What the stub uses; added to an existing module that doesn't import them yet.
+STUB_IMPORTS = (("pathlib", "Path"), ("pdfdesk.core.files", "open_pdf"),
+                ("pdfdesk.core.files", "safe_output"), ("pdfdesk.core.progress", "ProgressFn"),
+                ("pdfdesk.core.progress", "noop_progress"), ("pdfdesk.core.registry", "tool"))
+_IMPORT_LINE = re.compile(r"^(?:from (\S+) import (\([^)]*\)|[^\n]*)|import \S+[^\n]*)\n", re.M)
+
+
+def ensure_imports(source: str) -> str:
+    """Add `from module import name` lines for whatever the stub needs and `source`
+    doesn't import yet, after its last top-level import."""
+    imported = {(m[1], name.strip(" ()\n,"))
+                for m in _IMPORT_LINE.finditer(source) if m[1]
+                for name in re.split(r"[,\s]+", m[2]) if name.strip(" ()\n,")}
+    missing = [(module, name) for module, name in STUB_IMPORTS
+               if (module, name) not in imported]
+    if not missing:
+        return source
+    lines = "".join(f"from {module} import {name}\n" for module, name in missing)
+    found = list(_IMPORT_LINE.finditer(source))
+    position = found[-1].end() if found else 0
+    return source[:position] + lines + source[position:]
+
+
 def slug(name: str) -> str:
     """ "Compress PDF" → "compress"; "Add Page Numbers" → "add-page-numbers"."""
     words = re.sub(r"[^a-z0-9]+", " ", name.lower()).split()
@@ -135,6 +158,7 @@ def scaffold(name: str, module: str, *, inputs: str = "pdf", output: str = "pdf"
         raise SystemExit(f"{module_path} already defines {func}()")
     if not source:
         source = MODULE_HEADER.format(category=category)
+    source = ensure_imports(source)
     module_path.write_text(source + FUNCTION.format(
         name=name, category=category, inputs=inputs, output=output, func=func))
 

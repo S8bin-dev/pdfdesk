@@ -250,6 +250,22 @@ def page_size_mm(path, index=0):
     return round(rect.width / MM), round(rect.height / MM)
 
 
+def test_crop_when_the_mediabox_does_not_start_at_zero(tmp_path):
+    # MediaBox [100 100 712 892]: PyMuPDF's cropbox and mediabox then use different
+    # coordinates, and clamping one to the other used to cut 100 pt off the top too.
+    src = tmp_path / "offset.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=612, height=792)
+        page.set_mediabox(pymupdf.Rect(100, 100, 712, 892))
+        page.insert_text((200, 400), "Middle", fontsize=12)      # visible coordinates
+        doc.save(src)
+    assert page_texts(src) == ["Middle"]
+    assert page_size_mm(src) == (216, 279)
+    out = crop(src, tmp_path / "out.pdf", left=10)
+    assert page_size_mm(out) == (206, 279)                       # only the left 10 mm went
+    assert page_texts(out) == ["Middle"]
+
+
 def test_crop_is_registered():
     spec = get_tool("crop")
     assert (spec.name, spec.category) == ("Crop PDF", "Edit")

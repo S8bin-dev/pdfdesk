@@ -213,7 +213,9 @@ def crop(src: Path, output: Path, *,
             dx, dy = page.cropbox.x0, page.cropbox.y0
             absolute = pymupdf.Rect(unrotated.x0 + dx, unrotated.y0 + dy,
                                     unrotated.x1 + dx, unrotated.y1 + dy)
-            page.set_cropbox(absolute & page.mediabox)    # rounding can overshoot a hair
+            # Rounding can overshoot a hair. Clamp to the current crop box: it is in the
+            # same top-left coordinates (page.mediabox is not, when it doesn't start at 0,0).
+            page.set_cropbox(absolute & page.cropbox)
             progress(i + 1, len(chosen), f"Cropped page {index + 1}")
         doc.save(tmp, garbage=3, deflate=True)
     return output

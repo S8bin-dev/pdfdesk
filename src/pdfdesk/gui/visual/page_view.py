@@ -115,8 +115,10 @@ class PageCanvas(QWidget):
                 painter.drawEllipse(top_left, 3, 3)
             else:
                 painter.drawRect(box)
-            if overlay.label:
-                painter.drawText(top_left + QPointF(4, -4), overlay.label)
+            if overlay.label:                  # above a box; to the right of a point
+                point = box.width() < 1 and box.height() < 1
+                painter.drawText(top_left + (QPointF(6, 12) if point else QPointF(4, -4)),
+                                 overlay.label)
         if self._press is not None and self._drag is not None:
             painter.setPen(QPen(self.palette().highlight().color(), 1, Qt.PenStyle.DashLine))
             painter.drawRect(QRectF(self._press, self._drag).normalized())

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pymupdf
 import pytest
 from PySide6.QtCore import QPointF, Qt
@@ -333,3 +335,58 @@ def test_redact_a_box_drawn_on_the_preview(page, sample_pdf, tmp_path, rotation)
 def test_redact_editor_with_a_locked_file(page, make_pdf):
     editor = open_tool(page, "redact", [make_pdf("locked.pdf", password="pw")])
     assert editor.view.canvas.isHidden() and "locked" in editor.view.message.text()
+
+
+# ---- edit PDF --------------------------------------------------------------------------------
+
+def test_edit_editor_click_places_text(qtbot, page, sample_pdf, tmp_path):
+    from pdfdesk.core.edit import edit_pdf
+    editor = open_tool(page, "edit-pdf", [sample_pdf])
+    editor.text.setText("Approved")
+    drag(editor.view, (40, 120), (40, 120), qtbot)            # a click
+    items = json.loads(option(page, "edits"))
+    assert len(items) == 1 and items[0]["type"] == "text" and items[0]["page"] == 1
+    assert close_to([items[0]["x"], items[0]["y"]], [40, 120])
+    assert [o.page for o in editor.view.canvas.overlays] == [0]        # drawn on the preview
+    out = edit_pdf(sample_pdf, tmp_path / "out.pdf", edits=option(page, "edits"))
+    with pymupdf.open(out) as doc:
+        [hit] = doc[0].search_for("Approved")
+    assert abs(hit.x0 / (72 / 25.4) - 40) < 1.5 and abs(hit.y0 / (72 / 25.4) - 120) < 3
+
+
+def test_edit_editor_drag_draws_whiteout_and_boxes(page, sample_pdf):
+    editor = open_tool(page, "edit-pdf", [sample_pdf])
+    editor.mode.setCurrentText("White-out")
+    assert editor.text.isHidden()
+    drag(editor.view, (10, 10), (100, 40))
+    editor.mode.setCurrentText("Box")
+    editor.view.next_button.click()
+    drag(editor.view, (20, 30), (50, 60))
+    items = json.loads(option(page, "edits"))
+    assert [(i["type"], i["page"]) for i in items] == [("whiteout", 1), ("rect", 2)]
+    assert close_to([items[0][k] for k in ("x", "y", "w", "h")], [10, 10, 90, 30])
+    assert [o.filled for o in editor.view.canvas.overlays] == [False]   # the box on page 2
+    editor.undo_button.click()
+    assert [i["type"] for i in json.loads(option(page, "edits"))] == ["whiteout"]
+    editor.clear_button.click()
+    assert option(page, "edits") is None and not editor.undo_button.isEnabled()
+
+
+def test_edit_editor_needs_text_and_valid_json(page, sample_pdf):
+    editor = open_tool(page, "edit-pdf", [sample_pdf])
+    drag(editor.view, (40, 120), (40, 120))
+    assert option(page, "edits") is None and "Type the text" in editor.hint.text()
+    page.form.widgets["edits"].set_raw_value("[{ half typed")
+    editor.text.setText("Hi")
+    drag(editor.view, (40, 120), (40, 120))
+    assert option(page, "edits") == "[{ half typed"           # not overwritten
+    assert "isn't a valid JSON list" in editor.hint.text()
+
+
+def test_edit_editor_shows_typed_items(page, sample_pdf):
+    editor = open_tool(page, "edit-pdf", [sample_pdf])
+    page.form.widgets["edits"].set_raw_value(
+        '{"page": "1-2", "type": "rect", "x": 5, "y": 5, "w": 20, "h": 10}')
+    assert len(editor.view.canvas.overlays) == 1
+    editor.view.next_button.click()
+    assert len(editor.view.canvas.overlays) == 1

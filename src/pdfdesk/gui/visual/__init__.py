@@ -23,6 +23,7 @@ VISUAL_EDITORS = {
     "fill-form": "pdfdesk.gui.visual.form_editor:FormEditor",
     "sign": "pdfdesk.gui.visual.sign_editor:SignEditor",
     "redact": "pdfdesk.gui.visual.redact_editor:RedactEditor",
+    "edit-pdf": "pdfdesk.gui.visual.edit_editor:EditPdfEditor",
 }
 
 

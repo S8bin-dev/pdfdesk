@@ -132,8 +132,18 @@ of the core steps). Changes to, or details beyond, the plan above:
   name in Z003 / URW Chancery / an italic serif, whichever is installed). The PNG goes to
   `<temp>/pdfdesk-signatures/` and is not deleted afterwards (the user may reuse it; the OS
   clears the temp folder).
-- Not built (yet): the page-preview editors for **Redact** (drag boxes, see hits) and
-  **Edit PDF** (click to place); both tools work from their text options meanwhile.
+- **V20 Page preview** (`gui/visual/page_view.py`): one page at a time (Previous / Next),
+  rendered as the reader sees it, 460 px wide; a drag reports a box and a press-release
+  under 4 px reports a click, both in mm from the visible top-left, so the values go
+  straight into the options. A screen pixel is ~0.4 mm, so dragged values are rounded to
+  0.1 mm.
+- **V21 Redact editor**: dragged boxes are appended to `areas`; the preview re-reads
+  `areas`, `search` and `regex` on every form change, so typed values show too (areas
+  filled dark, search hits outlined red, on the page showing only). Undo last box / Clear.
+- **V22 Edit PDF editor**: a mode (Text / White-out / Box): in Text mode a click places
+  the typed text, otherwise a drag draws. Items are appended to the `edits` JSON one per
+  line; if the field holds text that isn't a JSON list it is never overwritten (the hint
+  says to fix it). The preview draws every item, typed ones included.
 
 ## GUI editors (after all the core tools)
 In order of value: **Organize** (thumbnail grid: drag to reorder, rotate, delete),

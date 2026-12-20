@@ -12,13 +12,12 @@ Put this file in the root of the project. Claude Code can read it (`@PLAN.md`), 
 
 | Category | Tools | Offline engine |
 |---|---|---|
-| **Organize** | Merge, Split, Remove pages, Extract pages, Organize (reorder via thumbnails), Scan to PDF | pypdf / PyMuPDF; scan = image import + OpenCV crop/deskew |
+| **Organize** | Merge, Split, Remove pages, Extract pages, Organize (reorder via thumbnails) | pypdf / PyMuPDF |
 | **Optimize** | Compress, Repair, OCR | Ghostscript; qpdf/pikepdf; OCRmyPDF + Tesseract |
 | **Convert to PDF** | JPG/PNG → PDF, Word → PDF, PowerPoint → PDF, Excel → PDF, HTML → PDF | img2pdf; LibreOffice (headless); Qt WebEngine `printToPdf` |
 | **Convert from PDF** | PDF → JPG/PNG, PDF → Word, PDF → PowerPoint, PDF → Excel, PDF → PDF/A, PDF → Markdown | PyMuPDF; pdf2docx; python-pptx; pdfplumber + openpyxl; Ghostscript/OCRmyPDF; pymupdf4llm |
 | **Edit** | Rotate, Add page numbers, Add watermark, Crop, Edit PDF (text/images/shapes), PDF Forms (fill) | PyMuPDF |
 | **Security** | Protect (password), Unlock, Sign, Redact, Compare | pikepdf; PyMuPDF (true redaction, signatures as image); optional pyHanko for cryptographic signatures; difflib + page image diff |
-| **Intelligence** (optional, last) | Summarize, Translate | Local model via Ollama; Argos Translate. Only if your laptop can run them |
 | **Workflows** (stretch) | Chain tools (e.g. merge → compress → protect) | Our own pipeline runner |
 
 **Honest difficulty notes**
@@ -133,18 +132,13 @@ Each phase has: **what we build**, **the Claude Code skill you learn**, **exampl
 - **Learn:** big features in **plan mode + `ultrathink`**, splitting work into small steps, `/code-review` (a fresh subagent reviews your diff), **checkpoints/rewind** when a change goes wrong.
 - **Done when:** you can sign and redact a real document and verify redacted text is truly gone.
 
-### Phase 7: Scan + Intelligence (optional)
-- **Build:** Scan to PDF (import phone photos → auto-crop/deskew → PDF), Summarize and Translate using local models.
-- **Learn:** evaluating hardware limits with Claude, MCP servers / connecting tools (optional).
-- **Done when:** it works fully offline, or we decide to skip it.
-
 ### Phase 8: Package, launcher, GitHub
 - **Build:** app icon, `.desktop` launcher so it appears in the Pop!_OS app menu, packaged build (PyInstaller or Flatpak), README.
 - **Learn:** **GitHub integration**: push the repo, `/install-github-app`, open an issue and tag `@claude`, automatic PR review.
 - **Done when:** you open PDFDesk from your app launcher with Wi-Fi off and every tool works.
 
 ### Stretch: Workflows
-Chain tools into saved recipes (e.g. "Scan → OCR → Compress → Protect"), batch mode for whole folders.
+Chain tools into saved recipes (e.g. "OCR → Compress → Protect"), batch mode for whole folders.
 
 ---
 
@@ -215,5 +209,5 @@ Chain tools into saved recipes (e.g. "Scan → OCR → Compress → Protect"), b
   - [x] Review fixes for Phases 4–5 (Ghostscript `%` names, crop with offset MediaBox, Excel numbers/formulas, slide size, pdf2docx errors, repair keeps restrictions, scaffold imports)
   - [x] Visual editors: Organize thumbnails · Fill Form fields · Sign pad (draw / type) (834 tests pass)
   - [x] Page-preview editors: Redact (drag boxes, search hits) · Edit PDF (click to place text, drag white-out / boxes) (845 tests pass)
-- [ ] Phase 7: Scan + Intelligence
+- Phase 7 (Scan to PDF, Summarize, Translate) was dropped on 2026-12-20: we won't build it.
 - [ ] Phase 8: Package + GitHub

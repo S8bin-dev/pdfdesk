@@ -6,10 +6,13 @@ import pymupdf
 import pytest
 
 from pdfdesk import cli
-from pdfdesk.core.convert_to import MM, images_to_pdf
-from pdfdesk.core.errors import InputError, OptionError, ToolCancelled
+from pdfdesk.core.convert_to import (MM, excel_to_pdf, html_to_pdf, images_to_pdf,
+                                     powerpoint_to_pdf, word_to_pdf)
+from pdfdesk.core.errors import (ExternalToolError, InputError, MissingDependency, OptionError,
+                                 ToolCancelled)
 from pdfdesk.core.registry import get_tool
 from pdfdesk.core.runner import run_tool
+from tests.helpers import page_texts, requires_program
 
 # ---- images to PDF ----------------------------------------------------------
 
@@ -128,3 +131,157 @@ def test_from_the_cli(rgb, tmp_path):
     assert cli.main(["images-to-pdf", *map(str, rgb), "-o", str(out),
                      "--page-size", "A4", "--margin", "15"]) == 0
     assert_colours(out, [RED, GREEN, BLUE])
+
+
+# ---- Office → PDF (LibreOffice) ---------------------------------------------------
+
+soffice = requires_program("soffice")
+
+
+def make_docx(path):
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    document.add_heading("Quarterly report", 0)
+    document.add_paragraph("Sales went up.")
+    document.add_page_break()
+    document.add_paragraph("Second page.")
+    document.save(path)
+    return path
+
+
+def make_pptx(path, slides=3):
+    pptx = pytest.importorskip("pptx")
+    deck = pptx.Presentation()
+    for n in range(1, slides + 1):
+        slide = deck.slides.add_slide(deck.slide_layouts[1])
+        slide.shapes.title.text = f"Slide {n}"
+    deck.save(path)
+    return path
+
+
+def make_xlsx(path):
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.append(["Fruit", "Count"])
+    sheet.append(["Apples", 12])
+    sheet.append(["Pears", 7])
+    book.save(path)
+    return path
+
+
+def all_text(path):
+    return " ".join(" ".join(page_text.split()) for page_text in page_texts(path))
+
+
+@soffice
+def test_word_to_pdf(tmp_path, progress_log):
+    src = make_docx(tmp_path / "report.docx")
+    out = word_to_pdf(src, tmp_path / "report.pdf", progress=progress_log)
+    assert len(page_texts(out)) == 2
+    assert "Quarterly report" in all_text(out) and "Second page." in page_texts(out)[1]
+    progress_log.assert_sane()
+
+
+@soffice
+def test_powerpoint_to_pdf_one_page_per_slide(tmp_path):
+    out = powerpoint_to_pdf(make_pptx(tmp_path / "deck.pptx"), tmp_path / "deck.pdf")
+    assert [" ".join(t.split()) for t in page_texts(out)] == ["Slide 1", "Slide 2", "Slide 3"]
+    with pymupdf.open(out) as doc:
+        assert doc[0].rect.width > doc[0].rect.height             # slides are landscape
+
+
+@soffice
+def test_excel_to_pdf(tmp_path):
+    out = excel_to_pdf(make_xlsx(tmp_path / "fruit.xlsx"), tmp_path / "fruit.pdf")
+    text = all_text(out)
+    assert "Apples" in text and "12" in text and "Pears" in text
+
+
+@soffice
+def test_office_damaged_file(tmp_path):
+    src = tmp_path / "broken.docx"
+    src.write_bytes(b"PK\x03\x04 this is not really a zip")
+    with pytest.raises((InputError, ExternalToolError)):
+        word_to_pdf(src, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+@soffice
+def test_office_cancelled_leaves_no_output(tmp_path, cancel_after):
+    src = make_docx(tmp_path / "report.docx")
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        word_to_pdf(src, tmp_path / "out.pdf", progress=cancel_after(2))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_office_tools_are_registered():
+    for tool_id, kind in [("word-to-pdf", "word"), ("powerpoint-to-pdf", "powerpoint"),
+                          ("excel-to-pdf", "excel")]:
+        spec = get_tool(tool_id)
+        assert (spec.category, spec.inputs.kind, spec.output.kind) == (
+            "Convert to PDF", kind, "pdf")
+
+
+def test_office_without_libreoffice(tmp_path, monkeypatch):
+    from pdfdesk.core import external
+    monkeypatch.setattr(external.shutil, "which", lambda name: None)
+    src = tmp_path / "a.docx"
+    src.write_bytes(b"x")
+    with pytest.raises(MissingDependency, match="LibreOffice isn't installed"):
+        word_to_pdf(src, tmp_path / "out.pdf")
+
+
+@soffice
+def test_word_to_pdf_from_the_cli(tmp_path):
+    src = make_docx(tmp_path / "report.docx")
+    assert cli.main(["word-to-pdf", str(src)]) == 0
+    assert "Quarterly report" in all_text(tmp_path / "report-word-to-pdf.pdf")
+
+
+# ---- HTML → PDF ---------------------------------------------------------------------
+
+def test_html_to_pdf(tmp_path, make_image, progress_log):
+    make_image("logo.png", size=(60, 40), color=(0, 0, 255))
+    src = tmp_path / "page.html"
+    src.write_text("<html><body><h1>Hello web</h1><p>A paragraph with <b>bold</b>.</p>"
+                   '<img src="logo.png"></body></html>', encoding="utf-8")
+    out = html_to_pdf(src, tmp_path / "page.pdf", progress=progress_log)
+    progress_log.assert_sane()
+    assert "Hello web" in all_text(out) and "bold" in all_text(out)
+    with pymupdf.open(out) as doc:
+        assert len(doc[0].get_images()) == 1                       # the image came along
+        assert round(doc[0].rect.width) == 595
+
+
+def test_html_long_page_flows_onto_more_pages(tmp_path):
+    src = tmp_path / "long.html"
+    src.write_text("<p>" + "</p><p>".join(f"Line {i}" for i in range(300)) + "</p>")
+    out = html_to_pdf(src, tmp_path / "long.pdf", paper="Letter", margin=20)
+    texts = page_texts(out)
+    assert len(texts) > 3 and "Line 0" in texts[0] and "Line 299" in texts[-1]
+    with pymupdf.open(out) as doc:
+        assert round(doc[0].rect.width) == 612                      # Letter
+
+
+def test_html_non_utf8_bytes_do_not_crash(tmp_path):
+    src = tmp_path / "odd.html"
+    src.write_bytes(b"<p>caf\xe9</p>")
+    assert "caf" in all_text(html_to_pdf(src, tmp_path / "odd.pdf"))
+
+
+def test_html_cancelled_leaves_no_output(tmp_path, cancel_after):
+    src = tmp_path / "long.html"
+    src.write_text("<p>" + "</p><p>".join(f"Line {i}" for i in range(300)) + "</p>")
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        html_to_pdf(src, tmp_path / "out.pdf", progress=cancel_after(2))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_html_from_the_cli(tmp_path):
+    src = tmp_path / "page.html"
+    src.write_text("<h1>CLI page</h1>")
+    assert cli.main(["html-to-pdf", str(src), "--paper", "Letter"]) == 0
+    assert "CLI page" in all_text(tmp_path / "page-html-to-pdf.pdf")

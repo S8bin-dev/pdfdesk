@@ -254,7 +254,7 @@ class ToolPage(QWidget):
         return self._thread is not None
 
     def run(self) -> bool:
-        """Start the tool with what's on the page, on a background thread.
+        """Start the tool with what's on the page, in a worker process.
         Returns True if it started; False if not ready, already running, or the
         user declined to replace an existing output. `run_done` follows."""
         if self.is_running() or self.problems():

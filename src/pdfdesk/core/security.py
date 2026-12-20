@@ -5,14 +5,14 @@ from __future__ import annotations
 import re
 import secrets
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import pikepdf
 import pymupdf
 
 from pdfdesk.core.errors import InputError, OptionError, PasswordRequired
 from pdfdesk.core.files import open_pdf, safe_output
-from pdfdesk.core.options import Option, Text
+from pdfdesk.core.options import File, Number, Option, Text
 from pdfdesk.core.pages import ALL, PageSpec
 from pdfdesk.core.progress import ProgressFn, noop_progress
 from pdfdesk.core.registry import tool
@@ -194,4 +194,72 @@ def redact(src: Path, output: Path, *,
             doc.del_xml_metadata()
         # garbage=4 drops objects nothing refers to any more (old content streams).
         doc.save(tmp, garbage=4, deflate=True, clean=True)
+    return output
+
+
+# ---- sign ----------------------------------------------------------------------------------
+
+SIGN_MARGIN = 15 * MM
+SignPosition = Literal["bottom-right", "bottom-left", "bottom-center", "top-right", "top-left",
+                       "custom"]
+
+
+def signature_box(page_rect: pymupdf.Rect, position: str, width: float, height: float,
+                  x: float = 0.0, y: float = 0.0) -> pymupdf.Rect:
+    """Where the signature goes, in visible page coordinates (points).
+    `width`, `height`, `x`, `y` are in points; x/y (top-left) only for "custom"."""
+    if position == "custom":
+        return pymupdf.Rect(x, y, x + width, y + height)
+    vertical, horizontal = position.split("-")
+    left = {"left": SIGN_MARGIN, "center": (page_rect.width - width) / 2,
+            "right": page_rect.width - SIGN_MARGIN - width}[horizontal]
+    top = SIGN_MARGIN if vertical == "top" else page_rect.height - SIGN_MARGIN - height
+    return pymupdf.Rect(left, top, left + width, top + height)
+
+
+@tool(name="Sign PDF", category="Security", inputs="pdf", output="pdf")
+def sign(src: Path, output: Path, *,
+         signature: Annotated[Path, File(kind="image", help="A picture of your signature "
+                                                       "(PNG with a transparent background "
+                                                       "looks best)")],
+         pages: Annotated[PageSpec, Option(help="Pages to sign, e.g. last, or 1, last")
+                          ] = PageSpec.parse("last"),
+         position: Annotated[SignPosition, Option(help="Where on the page; custom uses "
+                                                       "x and y")] = "bottom-right",
+         width: Annotated[float, Number(min=5, max=300, help="Signature width in mm")] = 50.0,
+         x: Annotated[float, Number(min=0, max=2000, help="custom: mm from the left edge")
+                      ] = 0.0,
+         y: Annotated[float, Number(min=0, max=2000, help="custom: mm from the top edge")
+                      ] = 0.0,
+         progress: ProgressFn | None = None) -> Path:
+    """Place your signature image on the pages (a visible signature, not a certificate)."""
+    progress = progress or noop_progress
+    signature = Path(signature)
+    if not signature.is_file():
+        raise OptionError(f"Signature image not found: {signature}", option="signature")
+    try:
+        picture = pymupdf.Pixmap(str(signature))
+    except Exception:
+        raise OptionError(f"{signature.name} isn't an image PDFDesk can read.",
+                          option="signature", hint="Use a PNG or JPG file.") from None
+    aspect = picture.height / picture.width
+    with open_pdf(src) as doc, safe_output(output) as tmp:
+        try:
+            chosen = sorted(pages.resolve(doc.page_count))
+        except OptionError as exc:
+            raise OptionError(exc.message, option="pages", hint=exc.hint) from None
+        for i, index in enumerate(chosen):
+            page = doc[index]
+            box = signature_box(page.rect, position, width * MM, width * MM * aspect,
+                                x * MM, y * MM)
+            if not page.rect.contains(box):
+                raise OptionError(
+                    f"The signature doesn't fit on page {index + 1} there "
+                    f"({page.rect.width / MM:.0f} × {page.rect.height / MM:.0f} mm).",
+                    option="x" if position == "custom" else "width",
+                    hint="Make it narrower or move it inside the page.")
+            page.insert_image(box * page.derotation_matrix, filename=str(signature),
+                              rotate=page.rotation, keep_proportion=True)
+            progress(i + 1, len(chosen), f"Signed page {index + 1}")
+        doc.save(tmp, garbage=3, deflate=True)
     return output

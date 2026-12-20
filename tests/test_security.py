@@ -13,7 +13,7 @@ from pdfdesk.core.errors import InputError, OptionError, PasswordRequired, ToolC
 from pdfdesk.core.pages import PageSpec
 from pdfdesk.core.registry import get_tool
 from pdfdesk.core.runner import run_tool
-from pdfdesk.core.security import protect, redact, unlock
+from pdfdesk.core.security import protect, redact, sign, unlock
 from tests.helpers import page_texts
 
 # ---- protect ----------------------------------------------------------------
@@ -312,3 +312,117 @@ def test_redact_from_the_cli(secret_pdf):
                      "--areas", "1: 0,31,200,37"]) == 0
     data = everything_in(secret_pdf.with_name("secret-redact.pdf"))
     assert b"secretman" not in data and b"6789" not in data
+
+
+# ---- sign ------------------------------------------------------------------------------------
+
+MM = 72 / 25.4
+
+
+@pytest.fixture
+def signature_png(tmp_path):
+    """A 200 × 100 px 'signature': red left half, blue right half (shows if it's upright)."""
+    path = tmp_path / "signature.png"
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 100), False)
+    pix.set_rect(pymupdf.IRect(0, 0, 100, 100), (255, 0, 0))
+    pix.set_rect(pymupdf.IRect(100, 0, 200, 100), (0, 0, 255))
+    pix.save(path)
+    return path
+
+
+def image_boxes(path, index):
+    """Where images are drawn on page `index`, as the reader sees it (points)."""
+    with pymupdf.open(path) as doc:
+        page = doc[index]
+        return [pymupdf.Rect(info["bbox"]) * page.rotation_matrix
+                for info in page.get_image_info()]
+
+
+def test_sign_is_registered():
+    spec = get_tool("sign")
+    assert (spec.name, spec.category) == ("Sign PDF", "Security")
+    signature = spec.options[0]
+    assert (signature.name, signature.required, signature.meta.kind) == (
+        "signature", True, "image")
+
+
+def test_sign_last_page_bottom_right(sample_pdf, signature_png, tmp_path, progress_log):
+    out = sign(sample_pdf, tmp_path / "out.pdf", signature=signature_png, progress=progress_log)
+    progress_log.assert_sane()
+    assert [len(image_boxes(out, i)) for i in range(3)] == [0, 0, 1]
+    box = image_boxes(out, 2)[0]
+    assert abs(box.width - 50 * MM) < 0.5 and abs(box.height - 25 * MM) < 0.5   # keeps 2:1
+    assert abs(box.x1 - (595 - 15 * MM)) < 0.5 and abs(box.y1 - (842 - 15 * MM)) < 0.5
+    assert page_texts(out) == ["Page 1", "Page 2", "Page 3"]
+
+
+@pytest.mark.parametrize("position", ["top-left", "bottom-center"])
+def test_sign_positions(sample_pdf, signature_png, tmp_path, position):
+    out = sign(sample_pdf, tmp_path / "out.pdf", signature=signature_png, position=position,
+               pages=PageSpec.parse("1"))
+    box = image_boxes(out, 0)[0]
+    if position == "top-left":
+        assert abs(box.x0 - 15 * MM) < 0.5 and abs(box.y0 - 15 * MM) < 0.5
+    else:
+        assert abs((box.x0 + box.x1) / 2 - 297.5) < 0.5 and box.y1 > 842 - 16 * MM
+
+
+def test_sign_custom_place_and_size(sample_pdf, signature_png, tmp_path):
+    out = sign(sample_pdf, tmp_path / "out.pdf", signature=signature_png, position="custom",
+               x=30, y=200, width=80, pages=PageSpec.parse("all"))
+    for i in range(3):
+        box = image_boxes(out, i)[0]
+        assert abs(box.x0 - 30 * MM) < 0.5 and abs(box.y0 - 200 * MM) < 0.5
+        assert abs(box.width - 80 * MM) < 0.5
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_sign_is_upright_on_rotated_pages(sample_pdf, signature_png, tmp_path, rotation):
+    from pdfdesk.core.edit import rotate
+    turned = rotate(sample_pdf, tmp_path / "turned.pdf", angle=rotation)
+    out = sign(turned, tmp_path / "out.pdf", signature=signature_png)
+    box = image_boxes(out, 2)[0]
+    with pymupdf.open(out) as doc:
+        seen = doc[2].get_pixmap(dpi=72)            # rendered as the reader sees it
+    y = int((box.y0 + box.y1) / 2)
+    left = seen.pixel(int(box.x0 + box.width * 0.25), y)
+    right = seen.pixel(int(box.x0 + box.width * 0.75), y)
+    assert left[0] > 200 and left[2] < 60 and right[2] > 200 and right[0] < 60
+    assert box.y1 > seen.height - 16 * MM           # at the visible bottom
+
+
+def test_sign_must_fit(sample_pdf, signature_png, tmp_path):
+    with pytest.raises(OptionError, match="doesn't fit on page 3") as err:
+        sign(sample_pdf, tmp_path / "out.pdf", signature=signature_png, position="custom",
+             x=180, y=10, width=50)
+    assert err.value.option == "x"
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_sign_bad_image(sample_pdf, tmp_path):
+    fake = tmp_path / "fake.png"
+    fake.write_text("not an image")
+    with pytest.raises(OptionError, match="isn't an image") as err:
+        sign(sample_pdf, tmp_path / "out.pdf", signature=fake)
+    assert err.value.option == "signature"
+    with pytest.raises(OptionError, match="not found"):
+        sign(sample_pdf, tmp_path / "out.pdf", signature=tmp_path / "missing.png")
+
+
+def test_sign_needs_a_signature(sample_pdf, tmp_path):
+    with pytest.raises(OptionError, match="Signature is required"):
+        run_tool(get_tool("sign"), [sample_pdf], tmp_path / "out.pdf", {})
+
+
+def test_sign_cancelled_leaves_no_output(sample_pdf, signature_png, tmp_path, cancel_after):
+    before = sorted(tmp_path.iterdir())
+    with pytest.raises(ToolCancelled):
+        sign(sample_pdf, tmp_path / "out.pdf", signature=signature_png,
+             pages=PageSpec.parse("all"), progress=cancel_after(2))
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_sign_from_the_cli(sample_pdf, signature_png):
+    assert cli.main(["sign", str(sample_pdf), "--signature", str(signature_png),
+                     "--pages", "1", "--position", "top-right", "--width", "40"]) == 0
+    assert len(image_boxes(sample_pdf.with_name("sample-sign.pdf"), 0)) == 1

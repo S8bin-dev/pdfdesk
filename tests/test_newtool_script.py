@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
-import shutil
+import re
 from pathlib import Path
 
 import pytest
@@ -16,10 +16,16 @@ _spec.loader.exec_module(newtool)
 
 @pytest.fixture
 def repo(tmp_path):
-    """Just enough of the repo for the scaffold: core/registry.py and tests/."""
+    """Just enough of the repo for the scaffold: core/registry.py (with only
+    organize and edit registered, whatever the real one holds) and tests/."""
     core = tmp_path / "src" / "pdfdesk" / "core"
     core.mkdir(parents=True)
-    shutil.copy(ROOT / "src" / "pdfdesk" / "core" / "registry.py", core / "registry.py")
+    source = (ROOT / "src" / "pdfdesk" / "core" / "registry.py").read_text()
+    source, n = re.subn(r"TOOL_MODULES: tuple\[str, \.\.\.\] = \(\n(?:    .*\n)*?\)",
+                        'TOOL_MODULES: tuple[str, ...] = (\n    "pdfdesk.core.organize",\n'
+                        '    "pdfdesk.core.edit",\n)', source)
+    assert n == 1
+    (core / "registry.py").write_text(source)
     (tmp_path / "tests").mkdir()
     return tmp_path
 

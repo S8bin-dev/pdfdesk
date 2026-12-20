@@ -216,4 +216,8 @@ Chain tools into saved recipes (e.g. "OCR → Compress → Protect"), batch mode
 - [ ] Phase 8: Package + GitHub (decisions P1–P14 in `docs/packaging-design.md`)
   - [x] Build half: app icon (SVG) · README · PyInstaller bundle (`pdfdesk-gui` + `pdfdesk` in one folder) · `check_bundle.py --offline`: all 29 tools pass with no network · app menu launcher, installed to `~/.local` (874 tests pass)
   - [x] You: open PDFDesk from the app menu with Wi-Fi off and run a few tools from the window (checks the bundled GUI's worker process). Confirmed working on 2026-12-20
-  - [ ] GitHub half: push the repo, `/install-github-app`, an issue that tags `@claude`, automatic PR review (with you, step by step)
+  - [ ] GitHub half (with you, step by step)
+    - [x] Push the repo: public at https://github.com/S8bin-dev/pdfdesk, branch `main` (was `master`); commit emails changed to the GitHub noreply address before the first push; `LICENSE` added
+    - [ ] `/install-github-app`
+    - [ ] An issue that tags `@claude`
+    - [ ] Automatic PR review

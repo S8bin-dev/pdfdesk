@@ -3,17 +3,25 @@
 Everything on it is generated from the tool's registry metadata (`ToolSpec`):
 the file list from `spec.inputs`, the form from `spec.options`, the output
 field from `spec.output`. No tool has page code of its own.
+
+Run calls `runner.run_tool` directly, the same path as the CLI. Phase 3b runs
+it on the GUI thread with a busy cursor; 3c moves it to a worker thread with
+progress and Cancel.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QPushButton,
+                               QScrollArea, QVBoxLayout, QWidget)
 
+from pdfdesk.core.errors import OptionError
 from pdfdesk.core.registry import ToolSpec
-from pdfdesk.core.runner import default_output
+from pdfdesk.core.runner import ToolResult, default_output, run_tool
+from pdfdesk.gui import messages
 from pdfdesk.gui.option_widgets import OptionForm
 from pdfdesk.gui.widgets.file_list import FileList, local_paths
 from pdfdesk.gui.widgets.output_picker import OutputPicker
@@ -97,6 +105,7 @@ class ToolPage(QWidget):
         self.run_button.setObjectName("runButton")
         self.run_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.run_button.setEnabled(False)
+        self.run_button.clicked.connect(self.run)
 
         top = QHBoxLayout()
         top.addWidget(self.back_button)
@@ -121,6 +130,7 @@ class ToolPage(QWidget):
 
         for keys in (QKeySequence(Qt.Key.Key_Escape), QKeySequence(QKeySequence.StandardKey.Back)):
             QShortcut(keys, self, self.back_requested.emit)
+        QShortcut(QKeySequence("Ctrl+Return"), self, self.run)
 
     # ---- building ----
     def set_tool(self, spec: ToolSpec) -> None:
@@ -191,6 +201,49 @@ class ToolPage(QWidget):
         self.run_button.setEnabled(not problems)
         self.run_button.setToolTip("\n".join(problems) if problems else f"Run {self.spec.name}")
         self.status.setText(problems[0] if problems else (self._last_result or "Ready."))
+
+    # ---- running ----
+    def run(self) -> ToolResult | None:
+        """Run the tool with what's on the page. Returns the result, or None if
+        nothing ran (not ready, the user declined to replace, or an error)."""
+        if self.problems():
+            return None
+        spec, output = self.spec, self.output.path()
+        inputs = self.files.paths()
+        options = self.form.raw_values() if self.form is not None else {}
+
+        overwrite = output.exists()
+        if overwrite and not messages.confirm_overwrite(self, output, spec.output_is_dir):
+            return None
+
+        self.run_button.setEnabled(False)
+        self.status.setText(f"Running {spec.name}\u2026")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.processEvents()                 # paint the status before blocking
+        result = None
+        try:
+            result = run_tool(spec, inputs, output, options, overwrite=overwrite)
+        except Exception as exc:                     # noqa: BLE001 - every error is shown
+            QApplication.restoreOverrideCursor()
+            if (isinstance(exc, OptionError) and self.form is not None
+                    and exc.option in self.form.widgets):
+                self.form.show_error(exc.option, exc.message)
+            self._last_result = ""
+            messages.show_error(self, exc)
+        else:
+            QApplication.restoreOverrideCursor()
+            self._last_result = self._describe(result, output)
+            # The old suggestion exists now: suggest the next free name (unless user-chosen).
+            self.output.suggest(default_output(spec, inputs))
+        self._update_run()
+        return result
+
+    def _describe(self, result: ToolResult, output: Path) -> str:
+        seconds = f"{result.seconds:.1f} s"
+        if self.spec.output_is_dir:
+            n = len(result.outputs)
+            return f"Saved {n} file{'s' if n != 1 else ''} in {output.name}/ ({seconds})."
+        return f"Saved {result.outputs[0].name} ({seconds})."
 
     # ---- drops anywhere on the page go to the file list ----
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
